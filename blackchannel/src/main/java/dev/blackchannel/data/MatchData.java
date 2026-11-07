@@ -57,6 +57,20 @@ public class MatchData extends SavedData {
         public String hackCrew = "";
         public TowerInfo(BlockPos pos) { this.pos = pos; }
     }
+    /** Процедурные точки интереса: АЗС, склад, шахта и котельная. */
+    public boolean poisPlaced;
+    public boolean poiCleanupPending;
+    public int poiPlacementIndex;
+    public int poiPlacementRetries;
+    public final List<PoiInfo> pois = new ArrayList<>();
+    public static final class PoiInfo {
+        public final String type;
+        public final BlockPos pos;
+        public PoiInfo(String type, BlockPos pos) {
+            this.type = type == null ? "" : type;
+            this.pos = pos;
+        }
+    }
     /** Тик следующего аирдропа. Ноль — аирдропы выключены. */
     public long nextAirdropTick;
     /** Когда отрядам добавятся новые задания (общий таймер). */
@@ -162,6 +176,16 @@ public class MatchData extends SavedData {
         }
         // миграция: если старые towers есть, а infos нет — создать
         if (data.towerInfos.isEmpty() && !data.towers.isEmpty()) { for (BlockPos pos : data.towers) data.towerInfos.add(new TowerInfo(pos)); }
+        data.poisPlaced = tag.getBoolean("poisPlaced");
+        data.poiCleanupPending = tag.getBoolean("poiCleanupPending");
+        data.poiPlacementIndex = tag.getInt("poiPlacementIndex");
+        data.poiPlacementRetries = tag.getInt("poiPlacementRetries");
+        ListTag poiList = tag.getList("pois", Tag.TAG_COMPOUND);
+        for (int i = 0; i < poiList.size(); i++) {
+            CompoundTag c = poiList.getCompound(i);
+            data.pois.add(new PoiInfo(c.getString("type"),
+                    new BlockPos(c.getInt("x"), c.getInt("y"), c.getInt("z"))));
+        }
         data.nextAirdropTick = tag.getLong("nextAirdrop");
         data.nextContractTick = tag.getLong("nextContract");
         data.bunkers.clear();
@@ -281,6 +305,21 @@ public class MatchData extends SavedData {
             tInfos.add(c);
         }
         tag.put("towerInfos", tInfos);
+        tag.putBoolean("poisPlaced", poisPlaced);
+        tag.putBoolean("poiCleanupPending", poiCleanupPending);
+        tag.putInt("poiPlacementIndex", poiPlacementIndex);
+        tag.putInt("poiPlacementRetries", poiPlacementRetries);
+        ListTag poiList = new ListTag();
+        for (PoiInfo info : pois) {
+            if (info == null || info.pos == null) continue;
+            CompoundTag c = new CompoundTag();
+            c.putString("type", info.type);
+            c.putInt("x", info.pos.getX());
+            c.putInt("y", info.pos.getY());
+            c.putInt("z", info.pos.getZ());
+            poiList.add(c);
+        }
+        tag.put("pois", poiList);
         tag.putLong("nextAirdrop", nextAirdropTick);
         tag.putLong("nextContract", nextContractTick);
         ListTag bunkers = new ListTag();
@@ -425,9 +464,14 @@ public class MatchData extends SavedData {
         teamScores.merge(crew, delta, Integer::sum);
     }
 
-    public void setBed(UUID player, BlockPos pos) {
-        if (pos == null) bedPositions.remove(player);
-        else bedPositions.put(player, pos.immutable());
+    public boolean setBed(UUID player, BlockPos pos) {
+        BlockPos next = pos == null ? null : pos.immutable();
+        BlockPos previous = bedPositions.get(player);
+        if (java.util.Objects.equals(previous, next)) return false;
+        if (next == null) bedPositions.remove(player);
+        else bedPositions.put(player, next);
+        setDirty();
+        return true;
     }
 
     public BlockPos getBed(UUID player) {

@@ -31,6 +31,7 @@ import net.minecraftforge.event.level.ExplosionEvent;
 import net.minecraftforge.event.server.ServerStartedEvent;
 import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.server.ServerLifecycleHooks;
 
@@ -116,7 +117,17 @@ public final class GameEvents {
 
     @SubscribeEvent
     public static void respawn(PlayerEvent.PlayerRespawnEvent event) {
-        if (event.getEntity() instanceof ServerPlayer player) Minigame.onRespawn(player);
+        if (event.getEntity() instanceof ServerPlayer player) {
+            dev.blackchannel.logic.Towers.restoreCam(player);
+            Minigame.onRespawn(player);
+        }
+    }
+
+    @SubscribeEvent
+    public static void clonePlayer(PlayerEvent.Clone event) {
+        if (event.getOriginal() instanceof ServerPlayer original) {
+            dev.blackchannel.logic.Towers.disconnectCamera(original);
+        }
     }
 
     @SubscribeEvent
@@ -204,11 +215,6 @@ public final class GameEvents {
     }
 
     @SubscribeEvent
-    public static void sleep(net.minecraftforge.event.entity.player.PlayerSleepInBedEvent event) {
-        Minigame.onSleep(event);
-    }
-
-    @SubscribeEvent
     public static void broken(BlockEvent.BreakEvent event) {
         if (event.getPlayer() instanceof ServerPlayer player && dev.blackchannel.logic.Towers.isCamActive(player)) {
             event.setCanceled(true);
@@ -223,7 +229,7 @@ public final class GameEvents {
         Minigame.onBreak(event);
     }
 
-    @SubscribeEvent
+    @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void placed(EntityPlaceEvent event) {
         Minigame.onPlace(event);
     }

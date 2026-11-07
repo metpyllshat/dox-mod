@@ -53,6 +53,7 @@ public final class ModCommands {
             source.sendFailure(Msg.paint(Component.translatable("blackchannel.cmd.no_player")));
             return 0;
         }
+        ModNetwork.syncFull(player);
         ModNetwork.open(player, "admin");
         return 1;
     }

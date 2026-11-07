@@ -59,9 +59,10 @@ public class AdminScreen extends Screen {
                 Ui.t("screen.blackchannel.admin.tab.match"),
                 Ui.t("screen.blackchannel.admin.tab.player"),
                 Ui.t("screen.blackchannel.admin.tab.team"),
+                Ui.t("screen.blackchannel.admin.tab.locations"),
                 Ui.t("screen.blackchannel.admin.tab.check")
         };
-        int tw = (W - 16 - 9) / 4;
+        int tw = (W - 16 - (tabs.length - 1) * 3) / tabs.length;
         for (int i = 0; i < tabs.length; i++) {
             Ui.tab(g, this.font, hits, x + 8 + i * (tw + 3), y + 30, tw, 15, tabs[i], tab == i, "tab", String.valueOf(i));
         }
@@ -71,6 +72,7 @@ public class AdminScreen extends Screen {
             case 0 -> match(g, x, y);
             case 1 -> player(g, x, y);
             case 2 -> teams(g, x, y);
+            case 3 -> locations(g, x, y);
             default -> checklist(g, x, y);
         }
         String hint = Ui.t("screen.blackchannel.admin.hint");
@@ -108,9 +110,17 @@ public class AdminScreen extends Screen {
         Ui.button(g, this.font, hits, x + 172, ly, 40, 12, "2000", false, "admin.size", "2000");
         Ui.button(g, this.font, hits, x + 216, ly, 22, 12, "✓", Ui.t("screen.blackchannel.admin.size_apply"), false, "admin.sizes", "");
         ly += 18;
-        Ui.button(g, this.font, hits, x + 8, ly, 150, 14, Ui.t("screen.blackchannel.admin.final"),
-                Ui.t("screen.blackchannel.admin.final_tip"), false, "admin.final", "");
-        Ui.button(g, this.font, hits, x + 162, ly, 150, 14, Ui.t("screen.blackchannel.admin.status"),
+        int sw = (W - 16 - 12) / 4;
+        Ui.button(g, this.font, hits, x + 8, ly, sw, 14, Ui.t("screen.blackchannel.admin.stage.early"),
+                null, false, "admin.stage", "early");
+        Ui.button(g, this.font, hits, x + 8 + sw + 4, ly, sw, 14, Ui.t("screen.blackchannel.admin.stage.mid"),
+                null, false, "admin.stage", "mid");
+        Ui.button(g, this.font, hits, x + 8 + (sw + 4) * 2, ly, sw, 14, Ui.t("screen.blackchannel.admin.stage.late"),
+                null, false, "admin.stage", "late");
+        Ui.button(g, this.font, hits, x + 8 + (sw + 4) * 3, ly, sw, 14, Ui.t("screen.blackchannel.admin.stage.final"),
+                Ui.t("screen.blackchannel.admin.stage_tip"), false, "admin.stage", "final");
+        ly += 18;
+        Ui.button(g, this.font, hits, x + 8, ly, W - 16, 14, Ui.t("screen.blackchannel.admin.status"),
                 null, false, "admin.status", "");
         ly += 22;
         Ui.divider(g, x + 8, ly, W - 16);
@@ -129,6 +139,36 @@ public class AdminScreen extends Screen {
                 ly += 12;
                 if (++i > 7) break;
             }
+        }
+    }
+
+    // ---------- точки карты ----------
+
+    private void locations(GuiGraphics g, int x, int y) {
+        int ly = y + 54;
+        int w4 = (W - 16 - 12) / 4;
+        Ui.button(g, this.font, hits, x + 8, ly, w4, 14, Ui.t("screen.blackchannel.admin.loc.gas"),
+                null, false, "admin.tpcycle", "poi:gas");
+        Ui.button(g, this.font, hits, x + 8 + w4 + 4, ly, w4, 14, Ui.t("screen.blackchannel.admin.loc.warehouse"),
+                null, false, "admin.tpcycle", "poi:warehouse");
+        Ui.button(g, this.font, hits, x + 8 + (w4 + 4) * 2, ly, w4, 14, Ui.t("screen.blackchannel.admin.loc.mine"),
+                null, false, "admin.tpcycle", "poi:mine");
+        Ui.button(g, this.font, hits, x + 8 + (w4 + 4) * 3, ly, w4, 14, Ui.t("screen.blackchannel.admin.loc.power"),
+                null, false, "admin.tpcycle", "poi:power");
+        ly += 20;
+        int w3 = (W - 16 - 8) / 3;
+        Ui.button(g, this.font, hits, x + 8, ly, w3, 14, Ui.t("screen.blackchannel.admin.loc.tower"),
+                null, false, "admin.tpcycle", "tower");
+        Ui.button(g, this.font, hits, x + 8 + w3 + 4, ly, w3, 14, Ui.t("screen.blackchannel.admin.loc.base"),
+                null, false, "admin.tpcycle", "base");
+        Ui.button(g, this.font, hits, x + 8 + (w3 + 4) * 2, ly, w3, 14, Ui.t("screen.blackchannel.admin.loc.cache"),
+                null, false, "admin.tpcycle", "cache");
+        ly += 24;
+        Ui.divider(g, x + 8, ly, W - 16);
+        ly += 7;
+        for (String line : Ui.wrap(this.font, Ui.t("screen.blackchannel.admin.locations_help"), W - 20)) {
+            g.drawString(this.font, line, x + 10, ly, Ui.TEXT, false);
+            ly += 10;
         }
     }
 
@@ -241,7 +281,7 @@ public class AdminScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double mx, double my, double delta) {
-        if (tab == 3) scroll = Math.max(0, scroll - (int) Math.signum(delta));
+        if (tab == 4) scroll = Math.max(0, scroll - (int) Math.signum(delta));
         return true;
     }
 

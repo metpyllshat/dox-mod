@@ -239,8 +239,12 @@ public final class Towers {
         set(level, x, top + 1, z, air);
         BlockPos chest = new BlockPos(x + 1, top + 1, z + 1);
         set(level, chest.getX(), chest.getY(), chest.getZ(), Blocks.CHEST.defaultBlockState());
-        // один сундук на вышку: только ресурсы, без оружия (пул cacheTower)
+        // Один сундук на вышку: связь, наблюдение, дроны и РЭБ.
         if (Config.TOWER_LOOT.get()) {
+            if (level.getBlockEntity(chest) instanceof net.minecraft.world.level.block.entity.ChestBlockEntity box) {
+                box.getPersistentData().putString("bcLootPool", "tower");
+                box.setChanged();
+            }
             Minigame.queueTowerLoot(chest);
         } else if (level.getBlockEntity(chest) instanceof net.minecraft.world.level.block.entity.ChestBlockEntity box) {
             // Generic chunk scanning must not fill a chest disabled by the tower-loot setting.
@@ -618,14 +622,14 @@ public final class Towers {
     // ---------- безопасный обзор от вышки ----------
 
     private static final int CAM_TICKS = 20 * 60;
-    private static final int CAM_CHUNK_RADIUS = 1;
-    private static final int CAM_ENTITY_RADIUS = 15;
+    private static final int CAM_ENTITY_RADIUS = 40;
     private static final int CAM_CHECK_TICKS = 5;
     private static final int CAM_CHUNK_REFRESH_TICKS = 100;
+    private static final int CAM_CHUNKS_PER_TICK = 2;
     private static final int MAX_CAMERA_STREAMS = 2;
     private static final int RESYNC_CHUNKS_PER_TICK = 1;
+    private static final int RESYNC_GLOBAL_CHUNKS_PER_TICK = 8;
     private static final int RESYNC_IMMEDIATE_RADIUS = 1;
-    private static final int RESYNC_MAX_CHUNKS = 1024;
     private static final int RESYNC_MAX_TICKS = 20 * 60;
     private static final float CAM_PITCH = 18f;
     private static final TicketType<UUID> CAMERA_TICKET = TicketType.create(
@@ -647,8 +651,15 @@ public final class Towers {
         final ChunkPos cameraChunk;
         final long endTick;
         final boolean remote;
+        final String dimension;
+        final int sendRadius;
+        final int loadRadius;
+        final ArrayDeque<ChunkPos> pendingChunks = new ArrayDeque<>();
+        long nextChunkRefreshTick;
+        boolean ticketHeld;
 
-        CameraSession(ServerPlayer player, MatchData.TowerInfo info, BlockPos camera, long endTick, boolean remote) {
+        CameraSession(ServerPlayer player, MatchData.TowerInfo info, BlockPos camera, long endTick,
+                      boolean remote, String dimension, int sendRadius) {
             this.playerId = player.getUUID();
             this.tower = info.pos.immutable();
             this.camera = camera.immutable();
@@ -657,6 +668,10 @@ public final class Towers {
             this.cameraChunk = new ChunkPos(camera);
             this.endTick = endTick;
             this.remote = remote;
+            this.dimension = dimension;
+            this.sendRadius = sendRadius;
+            this.loadRadius = sendRadius + 1;
+            this.nextChunkRefreshTick = player.serverLevel().getGameTime();
         }
     }
 
@@ -679,7 +694,7 @@ public final class Towers {
             }
             add.sort(Comparator.comparingInt(pos -> Math.max(
                     Math.abs(pos.x - origin.x), Math.abs(pos.z - origin.z))));
-            pending.addAll(add.subList(0, Math.min(RESYNC_MAX_CHUNKS, add.size())));
+            pending.addAll(add);
         }
     }
 
@@ -691,7 +706,8 @@ public final class Towers {
             stopCamera(player, true);
             return;
         }
-        if (CAMERAS.size() >= MAX_CAMERA_STREAMS || CHUNK_RESYNCS.containsKey(player.getUUID())) {
+        if (CAMERAS.size() + CHUNK_RESYNCS.size() >= MAX_CAMERA_STREAMS
+                || CHUNK_RESYNCS.containsKey(player.getUUID())) {
             player.displayClientMessage(Msg.paint(Component.translatable("blackchannel.tower.cam_busy")), true);
             return;
         }
@@ -736,9 +752,14 @@ public final class Towers {
         BlockPos camera = cameraPos(owned);
         ChunkPos cameraChunk = new ChunkPos(camera);
         int viewDistance = Math.max(2, server.getPlayerList().getViewDistance());
-        boolean remote = Math.max(Math.abs(cameraChunk.x - player.chunkPosition().x),
-                Math.abs(cameraChunk.z - player.chunkPosition().z)) >= viewDistance;
-        CameraSession session = new CameraSession(player, owned, camera, now + CAM_TICKS, remote);
+        int sendRadius = Config.TOWER_CAM_CHUNK_RADIUS.get();
+        int chunkDistance = Math.max(Math.abs(cameraChunk.x - player.chunkPosition().x),
+                Math.abs(cameraChunk.z - player.chunkPosition().z));
+        // Treat an edge-overlapping window as remote too; a false positive is harmless,
+        // while a false negative leaves only the tiny vanilla intersection around the camera.
+        boolean remote = chunkDistance + sendRadius >= Math.max(1, viewDistance - 1);
+        CameraSession session = new CameraSession(player, owned, camera, now + CAM_TICKS, remote,
+                Str.dim(level), sendRadius);
         CAMERAS.put(player.getUUID(), session);
         float yaw = yawTowards(camera, match.centerX, match.centerZ);
         player.closeContainer();
@@ -753,7 +774,7 @@ public final class Towers {
                 try {
                     restoreRemoteView(player, level, session);
                 } catch (RuntimeException restoreError) {
-                    removeCameraTicket(level, session);
+                    releaseCameraTicket(server, session);
                     player.connection.send(new ClientboundSetChunkCacheCenterPacket(
                             session.bodyChunk.x, session.bodyChunk.z));
                 }
@@ -772,35 +793,39 @@ public final class Towers {
     }
 
     private static void tickCameras(MinecraftServer server, MatchData match, ServerLevel level, long now) {
-        if (CAMERAS.isEmpty() || now % CAM_CHECK_TICKS != 0L) return;
+        if (CAMERAS.isEmpty()) return;
+        boolean check = now % CAM_CHECK_TICKS == 0L;
         for (CameraSession session : new ArrayList<>(CAMERAS.values())) {
             ServerPlayer player = server.getPlayerList().getPlayer(session.playerId);
             if (player == null) {
-                removeCameraTicket(level, session);
+                releaseCameraTicket(server, session);
                 CAMERAS.remove(session.playerId);
                 continue;
             }
-            MatchData.TowerInfo info = towerAtBase(match, session.tower);
-            String crew = match.playerCrew.getOrDefault(player.getUUID(), "");
-            var profile = dev.blackchannel.data.NetData.get(server).profile(player.getUUID());
-            boolean valid = match.active && player.serverLevel() == level && !player.isDeadOrDying()
-                    && !player.isSpectator() && player.onGround() && !Minigame.isDowned(player)
-                    && !match.permanentDead.contains(player.getUUID())
-                    && info != null && crew.equals(info.owner) && info.disabledUntil <= now
-                    && towerPresent(level, info) && player.position().distanceToSqr(session.body) <= 4.0
-                    && Devices.battery(phoneInHand(player)) > 0
-                    && !SignalEnv.emp(profile, server) && profile.bombUntil <= Ops.now(server)
-                    && now < session.endTick;
-            if (!valid) {
-                stopCamera(player, false);
-                continue;
+            if (check) {
+                MatchData.TowerInfo info = towerAtBase(match, session.tower);
+                String crew = match.playerCrew.getOrDefault(player.getUUID(), "");
+                var profile = dev.blackchannel.data.NetData.get(server).profile(player.getUUID());
+                boolean valid = match.active && player.serverLevel() == level && !player.isDeadOrDying()
+                        && !player.isSpectator() && player.onGround() && !Minigame.isDowned(player)
+                        && !match.permanentDead.contains(player.getUUID())
+                        && info != null && crew.equals(info.owner) && info.disabledUntil <= now
+                        && towerPresent(level, info) && player.position().distanceToSqr(session.body) <= 4.0
+                        && Devices.battery(phoneInHand(player)) > 0
+                        && !SignalEnv.emp(profile, server) && profile.bombUntil <= Ops.now(server)
+                        && now < session.endTick;
+                if (!valid) {
+                    stopCamera(player, false);
+                    continue;
+                }
             }
             try {
-                sendCameraTargets(server, player, level, session, match);
+                if (check) sendCameraTargets(server, player, level, session, match);
                 if (session.remote) {
-                    if (now % CAM_CHUNK_REFRESH_TICKS == 0L) {
-                        sendChunkSquare(player, level, session.cameraChunk, CAM_CHUNK_RADIUS);
+                    if (session.pendingChunks.isEmpty() && now >= session.nextChunkRefreshTick) {
+                        queueCameraChunks(session, now);
                     }
+                    streamCameraChunks(player, level, session, CAM_CHUNKS_PER_TICK);
                 }
             } catch (RuntimeException error) {
                 dev.blackchannel.BlackChannelMod.LOGGER.warn("Tower camera update failed for {}: {}",
@@ -812,22 +837,52 @@ public final class Towers {
 
     private static void openRemoteView(ServerPlayer player, ServerLevel level, CameraSession session) {
         level.getChunkSource().addRegionTicket(CAMERA_TICKET, session.cameraChunk,
-                CAM_CHUNK_RADIUS + 1, session.playerId);
+                session.loadRadius, session.playerId);
+        session.ticketHeld = true;
         player.connection.send(new ClientboundSetChunkCacheCenterPacket(session.cameraChunk.x, session.cameraChunk.z));
-        sendChunkSquare(player, level, session.cameraChunk, CAM_CHUNK_RADIUS);
+        queueCameraChunks(session, level.getGameTime());
+        streamCameraChunks(player, level, session, 1);
     }
 
     private static void restoreRemoteView(ServerPlayer player, ServerLevel level, CameraSession session) {
         if (!session.remote) return;
-        ChunkPos bodyChunk = player.chunkPosition();
-        player.connection.send(new ClientboundSetChunkCacheCenterPacket(bodyChunk.x, bodyChunk.z));
-        sendChunkSquare(player, level, bodyChunk, RESYNC_IMMEDIATE_RADIUS);
+        try {
+            ChunkPos bodyChunk = player.chunkPosition();
+            player.connection.send(new ClientboundSetChunkCacheCenterPacket(bodyChunk.x, bodyChunk.z));
+            sendChunkSquare(player, level, bodyChunk, RESYNC_IMMEDIATE_RADIUS);
 
-        // Resend the remaining tracked view over subsequent ticks to avoid a 441+ packet burst.
-        int viewDistance = Math.max(2, player.getServer().getPlayerList().getViewDistance());
-        CHUNK_RESYNCS.put(player.getUUID(), new ChunkResync(
-                Str.dim(level), bodyChunk, viewDistance, level.getGameTime() + RESYNC_MAX_TICKS));
-        removeCameraTicket(level, session);
+            // Resend the remaining tracked view over subsequent ticks to avoid a 441+ packet burst.
+            int viewDistance = Math.max(2, player.getServer().getPlayerList().getViewDistance());
+            CHUNK_RESYNCS.put(player.getUUID(), new ChunkResync(
+                    Str.dim(level), bodyChunk, viewDistance, level.getGameTime() + RESYNC_MAX_TICKS));
+        } finally {
+            releaseCameraTicket(player.getServer(), session);
+        }
+    }
+
+    private static void queueCameraChunks(CameraSession session, long now) {
+        List<ChunkPos> ordered = new ArrayList<>();
+        for (int dx = -session.sendRadius; dx <= session.sendRadius; dx++) {
+            for (int dz = -session.sendRadius; dz <= session.sendRadius; dz++) {
+                ordered.add(new ChunkPos(session.cameraChunk.x + dx, session.cameraChunk.z + dz));
+            }
+        }
+        ordered.sort(Comparator.comparingInt(pos -> Math.max(
+                Math.abs(pos.x - session.cameraChunk.x), Math.abs(pos.z - session.cameraChunk.z))));
+        session.pendingChunks.clear();
+        session.pendingChunks.addAll(ordered);
+        session.nextChunkRefreshTick = now + CAM_CHUNK_REFRESH_TICKS;
+    }
+
+    private static void streamCameraChunks(ServerPlayer player, ServerLevel level, CameraSession session, int limit) {
+        int sent = 0;
+        int attempts = 0;
+        int maxAttempts = Math.min(session.pendingChunks.size(), Math.max(8, limit * 4));
+        while (sent < limit && attempts++ < maxAttempts && !session.pendingChunks.isEmpty()) {
+            ChunkPos next = session.pendingChunks.removeFirst();
+            if (sendLoadedChunk(player, level, next)) sent++;
+            else session.pendingChunks.addLast(next);
+        }
     }
 
     private static void sendChunkSquare(ServerPlayer player, ServerLevel level, ChunkPos center, int radius) {
@@ -887,10 +942,13 @@ public final class Towers {
         ModNetwork.sendCamTargets(player, targets);
     }
 
-    private static void removeCameraTicket(ServerLevel level, CameraSession session) {
-        if (session.remote) {
+    private static void releaseCameraTicket(MinecraftServer server, CameraSession session) {
+        if (session == null || !session.ticketHeld) return;
+        session.ticketHeld = false;
+        ServerLevel level = server == null ? null : Ops.levelOf(server, session.dimension);
+        if (level != null) {
             level.getChunkSource().removeRegionTicket(CAMERA_TICKET, session.cameraChunk,
-                    CAM_CHUNK_RADIUS + 1, session.playerId);
+                    session.loadRadius, session.playerId);
         }
     }
 
@@ -1016,21 +1074,21 @@ public final class Towers {
             return;
         }
         MinecraftServer server = player.getServer();
-        ServerLevel matchLevel = server == null ? null : Ops.levelOf(server, MatchData.get(server).dim);
-        if (matchLevel != null) {
+        ServerLevel cameraLevel = server == null ? null : Ops.levelOf(server, session.dimension);
+        if (cameraLevel != null) {
             try {
-                if (player.serverLevel() == matchLevel) restoreRemoteView(player, matchLevel, session);
-                else removeCameraTicket(matchLevel, session);
+                if (player.serverLevel() == cameraLevel) restoreRemoteView(player, cameraLevel, session);
+                else releaseCameraTicket(server, session);
             } catch (RuntimeException error) {
-                removeCameraTicket(matchLevel, session);
-                if (player.serverLevel() == matchLevel) {
+                releaseCameraTicket(server, session);
+                if (player.serverLevel() == cameraLevel) {
                     player.connection.send(new ClientboundSetChunkCacheCenterPacket(
                             player.chunkPosition().x, player.chunkPosition().z));
                 }
                 dev.blackchannel.BlackChannelMod.LOGGER.warn("Tower camera cleanup failed for {}: {}",
                         player.getGameProfile().getName(), error.toString());
             }
-        }
+        } else releaseCameraTicket(server, session);
         ModNetwork.sendCam(player, false, 0, 0, 0, 0f, 0f, 0);
         if (notify) {
             player.displayClientMessage(Msg.paint(Component.translatable("blackchannel.tower.cam_off")), false);
@@ -1039,13 +1097,12 @@ public final class Towers {
 
     public static void stopAllCameras(MinecraftServer server) {
         if (server == null || CAMERAS.isEmpty()) return;
-        ServerLevel level = Ops.levelOf(server, MatchData.get(server).dim);
         for (UUID id : new ArrayList<>(CAMERAS.keySet())) {
             ServerPlayer player = server.getPlayerList().getPlayer(id);
             if (player != null) stopCamera(player, false);
             else {
                 CameraSession session = CAMERAS.remove(id);
-                if (level != null && session != null) removeCameraTicket(level, session);
+                releaseCameraTicket(server, session);
             }
         }
     }
@@ -1055,17 +1112,12 @@ public final class Towers {
         if (player == null) return;
         CameraSession session = CAMERAS.remove(player.getUUID());
         CHUNK_RESYNCS.remove(player.getUUID());
-        if (session == null || player.getServer() == null) return;
-        ServerLevel level = Ops.levelOf(player.getServer(), MatchData.get(player.getServer()).dim);
-        if (level != null) removeCameraTicket(level, session);
+        releaseCameraTicket(player.getServer(), session);
     }
 
     public static void discardAllCameras(MinecraftServer server) {
         if (server == null) return;
-        ServerLevel level = Ops.levelOf(server, MatchData.get(server).dim);
-        if (level != null) {
-            for (CameraSession session : CAMERAS.values()) removeCameraTicket(level, session);
-        }
+        for (CameraSession session : CAMERAS.values()) releaseCameraTicket(server, session);
         CAMERAS.clear();
         CHUNK_RESYNCS.clear();
     }
@@ -1073,7 +1125,11 @@ public final class Towers {
     /** Restores stale body chunks in bounded batches after a remote feed closes. */
     public static void tickChunkResync(MinecraftServer server) {
         if (server == null || CHUNK_RESYNCS.isEmpty()) return;
-        for (var entry : new ArrayList<>(CHUNK_RESYNCS.entrySet())) {
+        int globalBudget = RESYNC_GLOBAL_CHUNKS_PER_TICK;
+        List<Map.Entry<UUID, ChunkResync>> entries = new ArrayList<>(CHUNK_RESYNCS.entrySet());
+        for (int index = 0; index < entries.size(); index++) {
+            if (globalBudget <= 0) break;
+            var entry = entries.get(index);
             ServerPlayer player = server.getPlayerList().getPlayer(entry.getKey());
             ChunkResync resync = entry.getValue();
             ServerLevel level = Ops.levelOf(server, resync.dimension);
@@ -1086,10 +1142,14 @@ public final class Towers {
                 CHUNK_RESYNCS.remove(entry.getKey());
                 continue;
             }
+            long ticksLeft = Math.max(1L, resync.deadline - level.getGameTime());
+            int fairShare = Math.max(1, globalBudget / Math.max(1, entries.size() - index));
+            int perTick = Math.min(fairShare, Math.max(RESYNC_CHUNKS_PER_TICK,
+                    (int) Math.ceil(resync.pending.size() / (double) ticksLeft)));
             int sent = 0;
             int attempts = 0;
-            int maxAttempts = Math.min(resync.pending.size(), RESYNC_CHUNKS_PER_TICK * 4);
-            while (sent < RESYNC_CHUNKS_PER_TICK && attempts++ < maxAttempts && !resync.pending.isEmpty()) {
+            int maxAttempts = Math.min(resync.pending.size(), perTick * 4);
+            while (sent < perTick && attempts++ < maxAttempts && !resync.pending.isEmpty()) {
                 ChunkPos next = resync.pending.removeFirst();
                 if (Math.max(Math.abs(next.x - current.x), Math.abs(next.z - current.z)) > resync.viewDistance) continue;
                 if (sendLoadedChunk(player, level, next)) {
@@ -1098,6 +1158,7 @@ public final class Towers {
                     resync.pending.addLast(next);
                 }
             }
+            globalBudget -= sent;
             if (resync.pending.isEmpty()) CHUNK_RESYNCS.remove(entry.getKey());
         }
     }
