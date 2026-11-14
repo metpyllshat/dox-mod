@@ -123,8 +123,10 @@ public class MatchData extends SavedData {
 
     // Пошаговое размещение схронов
     public int cacheTick;
+    /** Число подряд отклонённых позиций для текущего схрона. */
+    public int cachePlacementRetries;
     public int cacheTotal;
-    /** Множитель лута под размер катки: 1.0 — эталон 8 игроков и 14 схронов. */
+    /** Множитель наполнения одного схрона под размер текущей катки. */
     public double lootScale = 1.0;
     /** Текущая волна схронов: 0 — ранняя, 1 — средняя, 2 — поздняя. */
     public int cacheWave;
@@ -238,6 +240,7 @@ public class MatchData extends SavedData {
             data.stats.put(row.getUUID("id"), value);
         }
         data.cacheTick = tag.getInt("cacheTick");
+        data.cachePlacementRetries = tag.getInt("cachePlacementRetries");
         data.cacheTotal = tag.getInt("cacheTotal");
         data.cacheWave = tag.getInt("cacheWave");
         data.lootScale = tag.contains("lootScale") ? tag.getDouble("lootScale") : 1.0;
@@ -377,6 +380,7 @@ public class MatchData extends SavedData {
         }
         tag.put("stats", stats);
         tag.putInt("cacheTick", cacheTick);
+        tag.putInt("cachePlacementRetries", cachePlacementRetries);
         tag.putInt("cacheTotal", cacheTotal);
         tag.putInt("cacheWave", cacheWave);
         tag.putDouble("lootScale", lootScale);

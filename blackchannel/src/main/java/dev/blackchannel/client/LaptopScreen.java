@@ -144,45 +144,33 @@ public class LaptopScreen extends AbstractContainerScreen<Menus.LaptopMenu> {
         Ui.button(g, this.font, hits, x + 200, y + 190, 60, 12, "PEEK 8", tipPeek(), false, Actions.PEEK, "");
         Ui.button(g, this.font, hits, x + 264, y + 190, 60, 12, "WIPE 20", Ui.t("screen.blackchannel.tip.wipe"), wipeArmed, Actions.WIPE, "");
 
-        // СЛЕВА — таблица сигналов: позывной/сила/возраст/источник
-        g.drawString(this.font, "СИГНАЛЫ", x + 8, y + 48, Ui.MUTED, false);
+        // СЛЕВА — таблица сигналов: позывной, направление, ширина и источник.
+        g.drawString(this.font, Ui.t("screen.blackchannel.signals"), x + 8, y + 48, Ui.MUTED, false);
         Ui.divider(g, x+8, y+58, 158);
         int ly = y + 62;
         int shown = 0;
         for (ClientState.BeamRow beam : ClientState.beams) {
-            if (ly > y + 150 || shown >= 7) break;
-            int strength = (int)Math.max(0, 100 - beam.alpha * 4);
-            int age = beam.age;
-            String src = beam.source == null ? "TRACE" : beam.source;
-            String line = String.format("%-8s %3d %4ds %s", Ui.trim(this.font, beam.handle, 50), strength, age, src);
-            g.drawString(this.font, Ui.trim(this.font, line, 158), x + 8, ly, Ui.TEXT, false);
+            if (ly > y + 150 || shown >= 8) break;
+            String source = beamSource(beam);
+            int sourceW = this.font.width(source);
+            String line = beam.handle + " " + Math.round(beam.angle) + "° ±" + Math.round(beam.alpha) + "°";
+            g.drawString(this.font, Ui.trim(this.font, line, 152 - sourceW), x + 8, ly, Ui.TEXT, false);
+            g.drawString(this.font, source, x + 166 - sourceW, ly, beamColor(beam), false);
             ly += 10; shown++;
         }
         if (shown == 0) g.drawString(this.font, Ui.t("screen.blackchannel.beams.none"), x + 8, ly, 0xFF3E4A46, false);
 
         // СПРАВА — схема с лучами + очередь
-        g.drawString(this.font, "СХЕМА", x + 176, y + 48, Ui.MUTED, false);
+        g.drawString(this.font, Ui.t("screen.blackchannel.beams"), x + 176, y + 48, Ui.MUTED, false);
         Ui.divider(g, x+176, y+58, WIDTH-184);
-        // упрощённая схема: сетка + лучи
         int sx = x + 176;
         int sy = y + 62;
         int sw = WIDTH - 184;
         int sh = 46;
-        g.fill(sx, sy, sx+sw, sy+sh, 0xFF0B0F12);
-        // сетка
-        for (int i=1;i<4;i++) g.fill(sx+sw*i/4, sy, sx+sw*i/4+1, sy+sh, 0xFF222222);
-        for (int i=1;i<2;i++) g.fill(sx, sy+sh*i/2, sx+sw, sy+sh*i/2+1, 0xFF222222);
-        // лучи
-        for (ClientState.BeamRow beam : ClientState.beams) {
-            if (beam.samples <=0) continue;
-            int bx = sx + sw/2 + (int)(Math.cos(Math.toRadians(beam.angle))*20);
-            int bz = sy + sh/2 + (int)(Math.sin(Math.toRadians(beam.angle))*18);
-            g.fill(sx+sw/2-1, sy+sh/2-1, bx, bz, 0xFFE0A72E);
-        }
-        g.fill(sx+sw/2-1, sy+sh/2-1, sx+sw/2+1, sy+sh/2+1, 0xFFFFFFFF);
+        drawBeamDiagram(g, sx, sy, sw, sh);
         // очередь интеля
         int qy = sy + sh + 6;
-        g.drawString(this.font, "ОЧЕРЕДЬ:", sx, qy, Ui.MUTED, false);
+        g.drawString(this.font, Ui.t("screen.blackchannel.intel_queue"), sx, qy, Ui.MUTED, false);
         qy += 10;
         int qshown=0;
         for (ClientState.IntelRow row : ClientState.intel) {
@@ -196,6 +184,96 @@ public class LaptopScreen extends AbstractContainerScreen<Menus.LaptopMenu> {
         // поле ввода + результат
         paragraph(g, ClientState.resultFor("ops"), x + 8, y + 158, WIDTH - 16, Ui.AMBER, 1);
         g.drawString(this.font, Ui.t("screen.blackchannel.hint.handle"), x + 8, y + 170, 0xFF3E4A46, false);
+    }
+
+    private void drawBeamDiagram(GuiGraphics g, int x, int y, int w, int h) {
+        Ui.well(g, x, y, w, h);
+        for (int i = 1; i < 4; i++) g.fill(x + w * i / 4, y, x + w * i / 4 + 1, y + h, 0xFF222222);
+        g.fill(x, y + h / 2, x + w, y + h / 2 + 1, 0xFF222222);
+        List<ClientState.BeamRow> diagram = diagramBeams();
+
+        int minX = Integer.MAX_VALUE;
+        int maxX = Integer.MIN_VALUE;
+        int minZ = Integer.MAX_VALUE;
+        int maxZ = Integer.MIN_VALUE;
+        for (ClientState.BeamRow beam : diagram) {
+            minX = Math.min(minX, beam.ox);
+            maxX = Math.max(maxX, beam.ox);
+            minZ = Math.min(minZ, beam.oz);
+            maxZ = Math.max(maxZ, beam.oz);
+        }
+        if (minX != Integer.MAX_VALUE) {
+            double centerX = (minX + (double) maxX) / 2.0;
+            double centerZ = (minZ + (double) maxZ) / 2.0;
+            double scale = Math.min((w - 20.0) / Math.max(1, maxX - minX),
+                    (h - 16.0) / Math.max(1, maxZ - minZ));
+            for (ClientState.BeamRow beam : diagram) {
+                int ox = x + w / 2 + (int) Math.round((beam.ox - centerX) * scale);
+                int oz = y + h / 2 + (int) Math.round((beam.oz - centerZ) * scale);
+                int[] left = rayEnd(ox, oz, beam.angle - beam.alpha, x + 2, y + 2, x + w - 3, y + h - 3);
+                int[] right = rayEnd(ox, oz, beam.angle + beam.alpha, x + 2, y + 2, x + w - 3, y + h - 3);
+                int coneColor = "tower".equalsIgnoreCase(beam.source) ? 0x667FE08A : 0x66E0A72E;
+                Ui.line(g, ox, oz, left[0], left[1], coneColor);
+                Ui.line(g, ox, oz, right[0], right[1], coneColor);
+                int[] end = rayEnd(ox, oz, beam.angle, x + 2, y + 2, x + w - 3, y + h - 3);
+                int color = beamColor(beam);
+                Ui.arrow(g, ox, oz, end[0], end[1], color);
+                g.fill(ox - 1, oz - 1, ox + 2, oz + 2, color);
+            }
+        }
+
+        String north = Ui.t("screen.blackchannel.north");
+        String east = Ui.t("screen.blackchannel.east");
+        String south = Ui.t("screen.blackchannel.south");
+        String west = Ui.t("screen.blackchannel.west");
+        int compass = 0xFF596268;
+        g.drawString(this.font, north, x + (w - this.font.width(north)) / 2, y + 2, compass, false);
+        g.drawString(this.font, east, x + w - this.font.width(east) - 2, y + (h - 8) / 2, compass, false);
+        g.drawString(this.font, south, x + (w - this.font.width(south)) / 2, y + h - 10, compass, false);
+        g.drawString(this.font, west, x + 2, y + (h - 8) / 2, compass, false);
+    }
+
+    private static int[] rayEnd(int ox, int oy, double angle, int left, int top, int right, int bottom) {
+        double dx = Math.cos(Math.toRadians(angle));
+        double dy = Math.sin(Math.toRadians(angle));
+        double distance = Double.POSITIVE_INFINITY;
+        if (dx > 0.0001) distance = Math.min(distance, (right - ox) / dx);
+        else if (dx < -0.0001) distance = Math.min(distance, (left - ox) / dx);
+        if (dy > 0.0001) distance = Math.min(distance, (bottom - oy) / dy);
+        else if (dy < -0.0001) distance = Math.min(distance, (top - oy) / dy);
+        if (!Double.isFinite(distance) || distance < 0.0) return new int[]{ox, oy};
+        return new int[]{(int) Math.round(ox + dx * distance), (int) Math.round(oy + dy * distance)};
+    }
+
+    private static int beamColor(ClientState.BeamRow beam) {
+        return "tower".equalsIgnoreCase(beam.source) ? Ui.GREEN : Ui.AMBER;
+    }
+
+    private static String beamSource(ClientState.BeamRow beam) {
+        return Ui.t("screen.blackchannel.beam." + ("tower".equalsIgnoreCase(beam.source) ? "tower" : "trace"));
+    }
+
+    /** Не смешиваем на одной схеме лучи разных целей и измерений. */
+    private List<ClientState.BeamRow> diagramBeams() {
+        List<ClientState.BeamRow> rows = new ArrayList<>();
+        ClientState.BeamRow reference = null;
+        String requested = input == null ? "" : input.getValue().trim();
+        if (!requested.isEmpty()) {
+            for (ClientState.BeamRow beam : ClientState.beams) {
+                if (beam.samples > 0 && beam.handle.equalsIgnoreCase(requested)
+                        && (reference == null || beam.age <= reference.age)) reference = beam;
+            }
+        }
+        if (reference == null) {
+            for (ClientState.BeamRow beam : ClientState.beams) {
+                if (beam.samples > 0 && (reference == null || beam.age <= reference.age)) reference = beam;
+            }
+        }
+        if (reference == null) return rows;
+        for (ClientState.BeamRow beam : ClientState.beams) {
+            if (beam.samples > 0 && beam.handle.equals(reference.handle) && beam.dim.equals(reference.dim)) rows.add(beam);
+        }
+        return rows;
     }
 
     private int calcTracePrice() {

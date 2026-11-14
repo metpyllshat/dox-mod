@@ -21,7 +21,9 @@ import net.minecraft.world.item.Items;
 
 import java.time.LocalTime;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Телефон: прибор, а не окно. Сверху статус-бар (сеть, часы, батарея), под ним
@@ -250,7 +252,7 @@ public class PhoneScreen extends AbstractContainerScreen<Menus.PhoneMenu> {
         // Точки
         int ty = Math.max(by + 2, y + 158);
         int rows = 0;
-        for (ClientState.IntelRow row : ClientState.intel) {
+        for (ClientState.IntelRow row : latestIntel()) {
             if (ty > y + BOTTOM - 10 || rows >= 2) break;
             String text = Ui.t("screen.blackchannel.point") + " " + row.handle + " ±" + row.err + " · " + age(row.age);
             g.drawString(this.font, Ui.trim(this.font, text, W - 20), x + 8, ty, row.stale ? Ui.MUTED : Ui.GREEN, false);
@@ -286,7 +288,11 @@ public class PhoneScreen extends AbstractContainerScreen<Menus.PhoneMenu> {
                 int ndz = ClientState.nodeZ - (int) pz;
                 Ui.blip(g, cx, cy, r, ClientState.radarR, ndx, ndz, Ui.AMBER);
             }
-            for (ClientState.TowerRow tw : ClientState.towers) { int tdx = tw.x - (int) px; int tdz = tw.z - (int) pz; int col = tw.disabled ? Ui.RED : tw.owner.isEmpty() ? Ui.MUTED : Ui.GREEN; Ui.blip(g, cx, cy, r, ClientState.radarR, tdx, tdz, col); }
+            for (ClientState.TowerRow tw : ClientState.towers) {
+                int tdx = tw.x - (int) px;
+                int tdz = tw.z - (int) pz;
+                Ui.towerBlip(g, cx, cy, r, ClientState.radarR, tdx, tdz, towerColor(tw), tw.disabled);
+            }
             Ui.selfArrow(g, cx, cy, this.minecraft.player.getYRot());
         }
         g.drawString(this.font, Ui.t("screen.blackchannel.north"), cx - 2, cy - r + 2, Ui.MUTED, false);
@@ -316,7 +322,11 @@ public class PhoneScreen extends AbstractContainerScreen<Menus.PhoneMenu> {
         int n = 0;
         for (ClientState.Blip blip : ClientState.blips) {
             if (n >= 4) break;
-            String text = Ui.t("blackchannel.blip." + blip.kind()) + " " + blip.dist() + "м";
+            String text = Ui.t("blackchannel.blip." + blip.kind());
+            if (blip.label() != null && !blip.label().isEmpty() && !blip.label().equals(blip.kind())) {
+                text += " " + blip.label();
+            }
+            text += " · " + blip.dist() + "м";
             g.drawString(this.font, Ui.trim(this.font, text, rw), rx, ly, Ui.blipColor(blip.kind()), false);
             ly += 10;
             n++;
@@ -326,7 +336,30 @@ public class PhoneScreen extends AbstractContainerScreen<Menus.PhoneMenu> {
             ly += 10;
         }
         ly += 4;
-        for (ClientState.IntelRow row : ClientState.intel) {
+        // Вышки идут раньше сохранённых точек, иначе длинная история разведки полностью скрывает их статус.
+        if (!ClientState.towers.isEmpty() && ly + 10 <= bottom) {
+            g.drawString(this.font, Ui.t("screen.blackchannel.tower.title"), rx, ly, Ui.MUTED, false);
+            ly += 10;
+            int tn = 0;
+            for (ClientState.TowerRow tw : ClientState.towers) {
+                if (ly > bottom - 10 || tn >= 3) break;
+                String label = towerLabel(tw);
+                g.drawString(this.font, Ui.trim(this.font, label, rw), rx, ly, towerColor(tw), false);
+                ly += 10;
+                tn++;
+            }
+            if (ClientState.towers.size() > tn && ly <= bottom - 10) {
+                g.drawString(this.font, ClientState.tip("screen.blackchannel.tower.more", ClientState.towers.size() - tn),
+                        rx, ly, Ui.MUTED, false);
+                ly += 10;
+            }
+            ly += 4;
+        }
+        if (!ClientState.intel.isEmpty() && ly <= bottom - 20) {
+            g.drawString(this.font, Ui.t("screen.blackchannel.intel_queue"), rx, ly, Ui.MUTED, false);
+            ly += 10;
+        }
+        for (ClientState.IntelRow row : latestIntel()) {
             if (ly > bottom - 10) break;
             g.drawString(this.font, Ui.trim(this.font, row.handle + " ±" + row.err, rw), rx, ly,
                     row.stale ? Ui.MUTED : Ui.GREEN, false);
@@ -339,22 +372,18 @@ public class PhoneScreen extends AbstractContainerScreen<Menus.PhoneMenu> {
             g.drawString(this.font, Ui.trim(this.font, text, rw), rx, ly, track.live() ? Ui.AMBER : Ui.MUTED, false);
             ly += 10;
         }
-        // Вышки на карте
-        if (!ClientState.towers.isEmpty() && ly + 10 <= bottom) {
-            g.drawString(this.font, Ui.t("screen.blackchannel.tower.title"), rx, ly, Ui.MUTED, false);
-            ly += 10;
-            int tn = 0;
-            for (ClientState.TowerRow tw : ClientState.towers) {
-                if (ly > bottom - 10 || tn >= 3) break;
-                String label = tw.owner.isEmpty() ? ClientState.tip("screen.blackchannel.tower.free", tw.x, tw.z) : ClientState.tip("screen.blackchannel.tower.owned", tw.owner, tw.x, tw.z);
-                g.drawString(this.font, Ui.trim(this.font, label, rw), rx, ly, tw.disabled ? Ui.RED : tw.owner.isEmpty() ? Ui.MUTED : Ui.GREEN, false);
-                ly += 10; tn++;
-            }
-            if (ClientState.towers.size() > tn && ly <= bottom - 10) {
-                g.drawString(this.font, ClientState.tip("screen.blackchannel.tower.more", ClientState.towers.size() - tn),
-                        rx, ly, Ui.MUTED, false);
-            }
-        }
+    }
+
+    private static int towerColor(ClientState.TowerRow tower) {
+        if (tower.owner.isEmpty()) return Ui.MUTED;
+        return tower.own ? Ui.GREEN : Ui.RED;
+    }
+
+    private static String towerLabel(ClientState.TowerRow tower) {
+        String key = tower.owner.isEmpty() ? "screen.blackchannel.tower.free"
+                : tower.own ? "screen.blackchannel.tower.mine" : "screen.blackchannel.tower.enemy";
+        String label = ClientState.tip(key, tower.x, tower.z);
+        return tower.disabled ? label + " · " + Ui.t("screen.blackchannel.tower.disabled") : label;
     }
 
     // ---------- СЕТЬ ----------
@@ -370,9 +399,7 @@ public class PhoneScreen extends AbstractContainerScreen<Menus.PhoneMenu> {
                         ClientState.cfg("structure", 360), ClientState.cfg("dishBonus", 80)),
                 ClientState.radarHud, Actions.RADAR, "");
         ly += 17;
-        Ui.button(g, this.font, hits, x + 8, ly, 110, 13, Ui.t("screen.blackchannel.btn.manual"), null, false, "manual", "");
-        Ui.button(g, this.font, hits, x + 122, ly, 118, 13, Ui.t("screen.blackchannel.btn.wipe_sim"),
-                Ui.t("screen.blackchannel.tip.wipe"), false, Actions.WIPE, "");
+        Ui.button(g, this.font, hits, x + 8, ly, W - 16, 13, Ui.t("screen.blackchannel.btn.manual"), null, false, "manual", "");
         ly += 21;
 
         // Состояние связи и расходников — строками, без кнопок
@@ -698,6 +725,17 @@ public class PhoneScreen extends AbstractContainerScreen<Menus.PhoneMenu> {
     private String age(int seconds) {
         if (seconds < 60) return seconds + "с";
         return (seconds / 60) + "м" + (seconds % 60) + "с";
+    }
+
+    /** Телефон показывает актуальную точку позывного, а ноутбук хранит полную историю замеров. */
+    private List<ClientState.IntelRow> latestIntel() {
+        List<ClientState.IntelRow> latest = new ArrayList<>();
+        Set<String> handles = new HashSet<>();
+        for (int i = ClientState.intel.size() - 1; i >= 0; i--) {
+            ClientState.IntelRow row = ClientState.intel.get(i);
+            if (handles.add(row.handle)) latest.add(row);
+        }
+        return latest;
     }
 
     @Override

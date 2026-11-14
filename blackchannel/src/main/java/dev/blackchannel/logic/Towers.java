@@ -55,10 +55,8 @@ public final class Towers {
 
     private Towers() {}
 
-    /** Сколько попыток даём на одну вышку, прежде чем сдаться. */
-    private static final int ATTEMPTS = 60;
-    /** Радиусы кольца в долях стороны карты. Первый — основной, как было в PR #47. */
-    private static final double[] RADII = {0.33, 0.27, 0.39, 0.22, 0.44};
+    /** Уникальные чанки в секторе одной вышки; внутри каждого проверяется пять площадок. */
+    private static final int ATTEMPTS = 96;
     /** Номер вышки, которую ставим сейчас, и номер попытки для неё. Сбрасываются в destroyAll. */
     private static int pendingSlot;
     private static int pendingAttempt;
@@ -80,14 +78,20 @@ public final class Towers {
         if (pendingSlot < match.towerInfos.size()) pendingSlot = match.towerInfos.size();
         int size = Math.max(2, match.size);
         // минимальное расстояние между вышками: половина дуги кольца, чтобы они не стояли кучно
-        double arc = Math.PI * 2.0 * size * RADII[0] / count;
+        double arc = Math.PI * 2.0 * size * 0.33D / count;
         double spacing = Math.max(24.0, arc * 0.5);
         int budget = 16;
         while (pendingSlot < count && budget-- > 0) {
             int attempt = pendingAttempt;
-            double radius = size * RADII[attempt % RADII.length];
-            // первый круг попыток — ровное кольцо как в PR #47; дальше угол шагает на 30°, чтобы обойти базы
-            double angle = (Math.PI * 2.0 / count) * pendingSlot + Math.PI / count + (attempt / RADII.length) * (Math.PI / 6.0);
+            // Детерминированный jitter внутри собственного углового сектора. Старые пять
+            // радиусов повторяли те же 60 точек и легко целиком попадали в лес или океан.
+            RandomSource siteRandom = RandomSource.create(level.getSeed()
+                    ^ (0x9E3779B97F4A7C15L * (pendingSlot + 1L))
+                    ^ (0xD1B54A32D192ED03L * (attempt + 1L)));
+            double sector = Math.PI * 2.0D / count;
+            double angle = sector * (pendingSlot + 0.5D)
+                    + (siteRandom.nextDouble() - 0.5D) * sector * 0.85D;
+            double radius = size * (0.20D + siteRandom.nextDouble() * 0.26D);
             int x = match.centerX + (int) Math.round(Math.cos(angle) * radius);
             int z = match.centerZ + (int) Math.round(Math.sin(angle) * radius);
             // середина чанка: площадка 9×9 и шахта целиком в одном чанке
@@ -96,11 +100,26 @@ public final class Towers {
             int status = Minigame.chunkStatus(level, x >> 4, z >> 4);
             if (status == Minigame.CHUNK_WAIT) return false;
             BlockPos ground = null;
+            if (status == Minigame.CHUNK_FAIL) {
+                try {
+                    // Не расходуем слот из-за редкого сбоя фоновой загрузки.
+                    level.getChunk(x >> 4, z >> 4);
+                    status = Minigame.CHUNK_READY;
+                } catch (RuntimeException error) {
+                    dev.blackchannel.BlackChannelMod.LOGGER.warn(
+                            "BlackChannel: tower chunk {} {} failed", x >> 4, z >> 4, error);
+                    return false;
+                }
+            }
             if (status == Minigame.CHUNK_READY) {
-                // держим чанк загруженным до конца проверки и стройки
                 level.getChunk(x >> 4, z >> 4);
                 int minBase = attempt < ATTEMPTS / 2 ? 180 : 110;
-                ground = groundAt(level, match, x, z, minBase, spacing);
+                int maxSlope = attempt < ATTEMPTS * 3 / 4 ? 3 : 7;
+                int[][] offsets = {{0, 0}, {-3, -3}, {3, 3}, {-3, 3}, {3, -3}};
+                for (int[] offset : offsets) {
+                    ground = groundAt(level, match, x + offset[0], z + offset[1], minBase, spacing, maxSlope);
+                    if (ground != null) break;
+                }
             }
             if (ground != null) {
                 build(level, match, ground);
@@ -131,17 +150,19 @@ public final class Towers {
     }
 
     /** Подходящая земля для вышки в точке (x, z) или null. */
-    private static BlockPos groundAt(ServerLevel level, MatchData match, int x, int z, int minBase, double spacing) {
+    private static BlockPos groundAt(ServerLevel level, MatchData match, int x, int z, int minBase,
+                                     double spacing, int maxSlope) {
         if (nearBase(match, x, z, minBase)) return null;
         for (BlockPos t : match.towers) {
             if (Math.hypot(t.getX() - x, t.getZ() - z) < spacing) return null;
         }
-        int y = level.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z);
-        // ищем твёрдую землю вниз до 12 блоков, иначе не спавним (был баг — спавн под землей в пещере)
-        for (int dy = 0; dy < 12; dy++) {
-            BlockPos p = new BlockPos(x, y - dy, z);
-            if (!level.getBlockState(p).isAir() && level.getBlockState(p).getBlock() != Blocks.WATER) { y = p.getY(); break; }
+        for (BlockPos cache : match.cachePositions) {
+            if (cache != null && Math.abs(cache.getX() - x) <= PLATFORM + 3
+                    && Math.abs(cache.getZ() - z) <= PLATFORM + 3) return null;
         }
+        // WORLD_SURFACE_WG часто возвращал крону дерева. Высота без листьев сразу даёт
+        // настоящий верхний твёрдый блок и не отбрасывает весь лесной чанк.
+        int y = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z) - 1;
         // Раньше порог был minBuild+4: на суперфлэте трава на y=-61, и вышки не ставились вовсе.
         // Отсекаем только совсем дно мира.
         if (y <= level.getMinBuildHeight() + 1) return null;
@@ -162,7 +183,7 @@ public final class Towers {
                 maxY = Math.max(maxY, surface);
             }
         }
-        if (maxY - minY > 3) return null;
+        if (maxY - minY > maxSlope) return null;
 
         // Do not silently erase trees, buildings or block entities around the shaft/platform.
         int top = y + HEIGHT + 1;

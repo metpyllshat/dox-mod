@@ -93,7 +93,7 @@ public final class Config {
     public static final ForgeConfigSpec.DoubleValue LOOT_SCALE_MAX;
     public static final ForgeConfigSpec.IntValue CACHE_ITEMS_MIN;
     public static final ForgeConfigSpec.IntValue CACHE_ITEMS_MAX;
-    public static final ForgeConfigSpec.DoubleValue CACHES_PER_1000;
+    public static final ForgeConfigSpec.DoubleValue CACHES_PER_MILLION;
     public static final ForgeConfigSpec.IntValue CACHES_MAX;
     public static final ForgeConfigSpec.BooleanValue AIRDROP_ENABLED;
     public static final ForgeConfigSpec.IntValue AIRDROP_FIRST_MINUTE;
@@ -139,6 +139,39 @@ public final class Config {
     public static final ForgeConfigSpec.BooleanValue DEATH_DROP_CONSUMABLES;
     public static final ForgeConfigSpec.IntValue DEATH_CRYPTO_LOSS_PERCENT;
     public static final ForgeConfigSpec.IntValue NODE_MINUTES_BEFORE_END;
+
+    private static boolean balancedTechLoot(Object value) {
+        if (!(value instanceof String entry)) return false;
+        return !entry.contains("sbw_ew_addon:advanced_drone")
+                && !entry.contains("sbw_ew_addon:advanced_monitor")
+                && !entry.contains("electrodynamics:jetpack");
+    }
+
+    /** Запрещённые строки не проходят загрузку даже после ручного редактирования конфига. */
+    private static boolean balancedAirdropLoot(Object value) {
+        if (!balancedTechLoot(value)) return false;
+        String entry = (String) value;
+        return !entry.contains("GunId=tacz:ai_awp")
+                && !entry.contains("GunId=tacz:m107")
+                && !entry.contains("GunId=tacz:m95")
+                && !entry.contains("GunId=tacz:minigun")
+                && !entry.contains("GunId=tacz:rpg7")
+                && !entry.contains("GunId=tacz:aa12")
+                && !entry.contains("GunId=tacz:timeless50")
+                && !entry.contains("minecraft:elytra")
+                && !entry.contains("minecraft:enchanted_golden_apple")
+                && !entry.contains("minecraft:netherite_ingot")
+                && !entry.contains("electrodynamics:railgunplasma")
+                && !entry.contains("electrodynamics:compositearmor")
+                && !entry.contains("nuclearscience:reinforcedhazmat")
+                && !entry.contains("ballistix:missile")
+                && !entry.contains("ballistix:rocketlauncher")
+                && !entry.contains("sbw_ew_addon:electromagnetic_gun")
+                && !entry.contains("superbwarfare:us_chest_iotv")
+                && !entry.contains("superbwarfare:ru_chest_6b43")
+                && !entry.contains("superbwarfare:us_helmet_pasgt")
+                && !entry.contains("superbwarfare:ru_helmet_6b47");
+    }
 
     static {
         ForgeConfigSpec.Builder b = new ForgeConfigSpec.Builder();
@@ -361,39 +394,29 @@ public final class Config {
                 "superbwarfare:he_head@2"
         ), o -> o instanceof String);
         b.comment("Аирдроп: сбрасывается по расписанию в случайную точку карты, координаты видят все. Только верхушка лута.");
-        CACHE_AIRDROP = b.defineList("cacheAirdrop", List.of(
-                "tacz:modern_kinetic_gun{GunId=tacz:ai_awp}@6",
-                "tacz:modern_kinetic_gun{GunId=tacz:m107}@5",
-                "tacz:modern_kinetic_gun{GunId=tacz:m95}@4",
-                "tacz:modern_kinetic_gun{GunId=tacz:minigun}@4",
-                "tacz:modern_kinetic_gun{GunId=tacz:rpg7}@5",
-                "tacz:modern_kinetic_gun{GunId=tacz:aa12}@4",
-                "tacz:modern_kinetic_gun{GunId=tacz:timeless50}@3",
-                "tacz:ammo{AmmoId=tacz:338}*30-60@8",
-                "tacz:ammo{AmmoId=tacz:50bmg}*10-20@6",
-                "tacz:ammo{AmmoId=tacz:rpg_rocket}*2-3@6",
-                "tacz:ammo{AmmoId=tacz:556x45}*90-150@7",
-                "tacz:ammo{AmmoId=tacz:308}*60-100@6",
-                "tacz:ammo{AmmoId=tacz:40mm}*3-6@5",
-                "superbwarfare:thermal_imaging_goggles@6",
-                "superbwarfare:medical_kit*2-3@8",
-                "electrodynamics:jetpack@4",
-                "electrodynamics:railgunplasma@3",
-                "electrodynamics:compositearmorchestplate@5",
-                "nuclearscience:reinforcedhazmatplate@4",
-                "nuclearscience:reinforcedhazmathelmet@4",
-                "ballistix:missiletier2*1-2@5",
-                "ballistix:rocketlauncher@4",
-                "sbw_ew_addon:electromagnetic_gun@3",
-                "sbw_ew_addon:advanced_drone@3",
-                "minecraft:netherite_ingot*1-2@3",
-                "minecraft:enchanted_golden_apple@3",
-                "minecraft:elytra@2",
-                "blackchannel:satellite_firmware@4",
-                "blackchannel:deep_vpn@5",
-                "tacz:attachment{AttachmentId=tacz:scope_mk5hd}@4",
-                "tacz:attachment{AttachmentId=tacz:muzzle_silencer_wraith}@4"
-        ), o -> o instanceof String);
+        CACHE_AIRDROP = b.defineList("cacheAirdropBalanced", List.of(
+                "tacz:modern_kinetic_gun{GunId=tacz:ak47}@8",
+                "tacz:modern_kinetic_gun{GunId=tacz:m4a1}@8",
+                "tacz:modern_kinetic_gun{GunId=tacz:scar_l}@7",
+                "tacz:modern_kinetic_gun{GunId=tacz:hk416d}@7",
+                "tacz:modern_kinetic_gun{GunId=tacz:hk_mp5a5}@9",
+                "tacz:modern_kinetic_gun{GunId=tacz:m870}@7",
+                "tacz:ammo{AmmoId=tacz:556x45}*60-120@12",
+                "tacz:ammo{AmmoId=tacz:762x39}*60-120@12",
+                "tacz:ammo{AmmoId=tacz:9mm}*60-120@10",
+                "minecraft:iron_chestplate@7",
+                "minecraft:iron_leggings@7",
+                "minecraft:iron_helmet@8",
+                "minecraft:shield@6",
+                "superbwarfare:medical_kit*2-3@10",
+                "superbwarfare:repair_tool@8",
+                "superbwarfare:armor_plate*1-2@7",
+                "superbwarfare:primer*3-5@6",
+                "electrodynamics:circuitbasic*3-5@6",
+                "electrodynamics:ingotlead*6-10@6",
+                "blackchannel:battery_cell*3-5@6",
+                "minecraft:iron_ingot*16-32@6"
+        ), Config::balancedAirdropLoot);
         b.comment("Лут в чужие сундуки и данжи внутри зоны: небольшие стаки сырья, без готовой экипировки.");
         CACHE_DUNGEON = b.defineList("cacheDungeonResources", List.of(
                 "minecraft:bread*1-4@12",
@@ -407,22 +430,22 @@ public final class Config {
                 "minecraft:amethyst_shard*1-3@4"
         ), o -> o instanceof String);
         b.comment("Сколько предметов выпадает в одном схроне: случайное число от минимума до максимума.");
-        b.comment("Базовые значения выше — это эталон: 8 игроков и около 50 схронов на карте 1000×1000 за 90 минут. "
-                + "На больших катках лут домножается на коэффициент от числа игроков и размера карты, "
-                + "иначе на 16 игроков те же 14 схронов кормят вдвое больше народу. false — масштаб не применяется.");
+        b.comment("Базовые значения лута рассчитаны на 8 игроков и 50 схронов. При более плотной расстановке "
+                + "каждый схрон становится скромнее, чтобы общая экономика не удваивалась. false — масштаб не применяется.");
         LOOT_SCALING = b.define("lootScaling", true);
         b.comment("Верхний предел коэффициента: во столько раз максимум дороже может стать схрон.");
         LOOT_SCALE_MAX = b.defineInRange("lootScaleMax", 3.0D, 1.0D, 6.0D);
         CACHE_ITEMS_MIN = b.defineInRange("resourceCacheItemsMin", 4, 1, 12);
         CACHE_ITEMS_MAX = b.defineInRange("resourceCacheItemsMax", 8, 1, 12);
-        b.comment("Ресурсных схронов на каждые 1000 блоков стороны карты за 30 минут. Значение 28.9 даёт около 75 схронов на карте 1500x1500 за 90 минут независимо от числа отрядов.");
-        CACHES_PER_1000 = b.defineInRange("resourceCachesPer1000Dense", 28.9D, 1.0D, 100.0D);
-        CACHES_MAX = b.defineInRange("resourceCachesMaxDense", 200, 8, 400);
+        b.comment("Средняя плотность схронов на миллион блоков площади. 100 означает примерно один схрон "
+                + "на область 100x100 и не зависит от числа игроков или отрядов.");
+        CACHES_PER_MILLION = b.defineInRange("resourceCachesPerMillionBlocks", 100.0D, 100.0D, 500.0D);
+        CACHES_MAX = b.defineInRange("resourceCachesMaxDense", 512, 512, 2048);
         b.comment("Аирдропы: сброс в случайную точку карты с координатами для всех. Первый — через airDropFirstMinute минут, дальше каждые airDropIntervalMinutes.");
         AIRDROP_ENABLED = b.define("airdropEnabled", true);
-        AIRDROP_FIRST_MINUTE = b.defineInRange("airdropFirstMinute", 15, 1, 180);
-        AIRDROP_INTERVAL_MINUTES = b.defineInRange("airdropIntervalMinutes", 20, 5, 180);
-        AIRDROP_ITEMS = b.defineInRange("airdropItems", 5, 1, 12);
+        AIRDROP_FIRST_MINUTE = b.defineInRange("airdropFirstMinute", 30, 30, 180);
+        AIRDROP_INTERVAL_MINUTES = b.defineInRange("airdropIntervalMinutes", 25, 5, 180);
+        AIRDROP_ITEMS = b.defineInRange("airdropItems", 4, 1, 4);
         b.comment("Контракты отряда: сколько минут живёт задание до замены. Выполненное платит сразу, отчаянное — вдвое.");
         CONTRACT_MINUTES = b.defineInRange("contractMinutes", 10, 3, 60);
         b.comment("Как часто отряду добавляются новые задания (до трёх открытых).");
@@ -430,42 +453,34 @@ public final class Config {
         b.pop();
 
         b.push("pointsOfInterest");
-        b.comment("Четыре типа процедурных объектов: АЗС, склад, шахта и котельная. В них лежит готовое снаряжение, а не сырьё.");
+        b.comment("Четыре типа процедурных объектов с тематическим лутом. Все сундуки доступны сразу.");
         POI_ENABLED = b.define("enabled", true);
         b.comment("Максимум копий каждого типа: на 500 блоков карты берётся одна копия, но не больше этого значения. По умолчанию 4 POI на 500, 8 на 1000 и 12 на 1500+.");
         POI_COPIES = b.defineInRange("maxCopiesPerType", 3, 0, 5);
         b.comment("Предпочтительные дистанции; на картах меньше 600 блоков автоматически уменьшаются, чтобы POI вообще поместились.");
         POI_BASE_DISTANCE = b.defineInRange("preferredBaseDistance", 150, 64, 512);
         POI_SPACING = b.defineInRange("preferredSpacing", 120, 48, 512);
-        POI_LOOT_ROLLS = b.defineInRange("poiLootRolls", 4, 1, 10);
-        POI_GAS = b.defineList("gasStationEquipment", List.of(
-                "tacz:modern_kinetic_gun{GunId=tacz:glock_17}@8",
-                "tacz:modern_kinetic_gun{GunId=tacz:m1911}@7",
-                "tacz:modern_kinetic_gun{GunId=tacz:p320}@6",
-                "tacz:modern_kinetic_gun{GunId=tacz:db_short}@4",
-                "tacz:modern_kinetic_gun{GunId=tacz:ump45}@4",
-                "tacz:ammo{AmmoId=tacz:9mm}*24-48@12",
-                "tacz:ammo{AmmoId=tacz:45acp}*18-36@9",
-                "tacz:ammo{AmmoId=tacz:12g}*8-16@7",
-                "tacz:attachment{AttachmentId=tacz:sight_sro_dot}@4",
-                "superbwarfare:hand_grenade*1-2@7",
-                "superbwarfare:rgo_grenade*1-2@6",
+        POI_LOOT_ROLLS = b.defineInRange("poiLootRolls", 3, 1, 3);
+        POI_GAS = b.defineList("gasStationEquipmentBalanced", List.of(
+                "minecraft:bread*2-6@10",
+                "minecraft:apple*2-4@6",
+                "minecraft:cooked_beef*1-3@4",
+                "blackchannel:battery_cell*2-4@10",
+                "superbwarfare:charging_station@5",
+                "electrodynamics:battery*1-2@8",
+                "voltaic:wrench@7",
+                "electrodynamics:motor*1-2@6",
+                "electrodynamics:coil*2-5@6",
+                "electrodynamics:platecopper*2-5@5",
+                "minecraft:coal*4-10@8",
                 "superbwarfare:m18_smoke_grenade*1-2@6",
-                "superbwarfare:c4_bomb@5",
-                "superbwarfare:detonator@5",
                 "superbwarfare:medical_kit@6",
-                "superbwarfare:charging_station@2",
-                "superbwarfare:parachute@4",
-                "sbw_ew_addon:radio@8",
-                "blackchannel:battery_cell*1-2@8",
-                "blackchannel:burner_phone@7",
-                "blackchannel:burner_sim*1-2@8",
-                "nuclearscience:antidote*1-2@4",
-                "minecraft:golden_apple*1-2@4",
-                "minecraft:crossbow@2",
-                "minecraft:arrow*8-16@3"
+                "sbw_ew_addon:radio@7",
+                "blackchannel:burner_phone@6",
+                "blackchannel:burner_sim*1-2@7",
+                "minecraft:iron_ingot*2-6@6"
         ), o -> o instanceof String);
-        POI_WAREHOUSE = b.defineList("warehouseEquipment", List.of(
+        POI_WAREHOUSE = b.defineList("warehouseEquipmentBalanced", List.of(
                 "tacz:modern_kinetic_gun{GunId=tacz:ak47}@6",
                 "tacz:modern_kinetic_gun{GunId=tacz:m4a1}@6",
                 "tacz:modern_kinetic_gun{GunId=tacz:scar_l}@5",
@@ -495,11 +510,10 @@ public final class Config {
                 "tacz:attachment{AttachmentId=tacz:muzzle_silencer_mirage}@3",
                 "tacz:attachment{AttachmentId=tacz:extended_mag_2}@4",
                 "tacz:attachment{AttachmentId=tacz:extended_mag_3}@3",
-                "minecraft:iron_sword@2",
-                "minecraft:shield@2",
-                "minecraft:iron_chestplate@2"
+                "minecraft:iron_ingot*4-8@5",
+                "superbwarfare:primer*2-4@4"
         ), o -> o instanceof String);
-        POI_MINE = b.defineList("mineEquipment", List.of(
+        POI_MINE = b.defineList("mineEquipmentBalanced", List.of(
                 "minecraft:diamond_pickaxe@5",
                 "minecraft:iron_pickaxe@8",
                 "blackchannel:metal_detector@9",
@@ -509,29 +523,22 @@ public final class Config {
                 "nuclearscience:antidote*1-2@5",
                 "nuclearscience:iodinetablet*2-4@4",
                 "voltaic:wrench@5",
-                "superbwarfare:claymore_mine*1-2@7",
-                "superbwarfare:tm_62*1-2@5",
-                "superbwarfare:blu_43_mine*2-4@4",
                 "superbwarfare:defuser@4",
                 "superbwarfare:military_shovel@4",
-                "superbwarfare:c4_bomb@7",
-                "superbwarfare:detonator@7",
-                "ballistix:grenadeshrapnel*1-2@7",
-                "ballistix:grenadeincendiary*1-2@5",
-                "ballistix:landmine*1-2@5",
                 "ballistix:proximitydetector@4",
                 "ballistix:defuser@4",
-                "tacz:modern_kinetic_gun{GunId=tacz:m870}@4",
-                "tacz:modern_kinetic_gun{GunId=tacz:db_long}@4",
-                "tacz:ammo{AmmoId=tacz:12g}*12-24@8"
+                "minecraft:raw_iron*4-8@8",
+                "minecraft:raw_copper*4-8@8",
+                "minecraft:raw_gold*2-4@5",
+                "minecraft:gunpowder*4-8@6",
+                "electrodynamics:ingotlead*1-3@4",
+                "minecraft:torch*8-16@6"
         ), o -> o instanceof String);
-        POI_POWER = b.defineList("powerStationEquipment", List.of(
+        POI_POWER = b.defineList("powerStationEquipmentBalanced", List.of(
                 "sbw_ew_addon:radio@8",
                 "sbw_ew_addon:portable_jammer@7",
                 "sbw_ew_addon:jammer@5",
                 "sbw_ew_addon:direction_finder@7",
-                "sbw_ew_addon:advanced_monitor@7",
-                "sbw_ew_addon:advanced_drone@7",
                 "sbw_ew_addon:drone_interceptor@5",
                 "sbw_ew_addon:electromagnetic_gun@4",
                 "sbw_ew_addon:phased_array_module*1-2@6",
@@ -543,7 +550,9 @@ public final class Config {
                 "electrodynamics:nightvisiongoggles@5",
                 "electrodynamics:electricbaton@5",
                 "electrodynamics:battery*1-2@8",
-                "electrodynamics:jetpack@2",
+                "electrodynamics:circuitbasic*2-4@6",
+                "electrodynamics:coil*2-4@6",
+                "blackchannel:battery_cell*2-5@8",
                 "blackchannel:ids_module@6",
                 "blackchannel:emp_hardening@6",
                 "blackchannel:trace_logger@6",
@@ -556,7 +565,7 @@ public final class Config {
                 "blackchannel:sigint_dish@3",
                 "ballistix:radargun@4",
                 "ballistix:proximitydetector@3"
-        ), o -> o instanceof String);
+        ), Config::balancedTechLoot);
         b.pop();
 
         b.push("world");
@@ -610,8 +619,8 @@ public final class Config {
         b.comment("Сколько технологических предметов выдаёт один сундук вышки.");
         TOWER_LOOT_ROLLS = b.defineInRange("towerTechnologyRolls", 6, 1, 12);
         b.comment("Лут вышки: связь, наблюдение, дроны и РЭБ. Формат как у остальных пулов: предмет*мин-макс@вес.");
-        CACHE_TOWER = b.defineList("towerTechnologyLoot", List.of(
-                "sbw_ew_addon:radio@12",
+        CACHE_TOWER = b.defineList("towerTechnologyLootBalanced", List.of(
+                "sbw_ew_addon:radio*1-2@12",
                 "sbw_ew_addon:portable_jammer@8",
                 "sbw_ew_addon:direction_finder@8",
                 "sbw_ew_addon:jammer@5",
@@ -620,14 +629,13 @@ public final class Config {
                 "sbw_ew_addon:drone_net@6",
                 "sbw_ew_addon:drone_interceptor@5",
                 "sbw_ew_addon:electromagnetic_gun@4",
-                "sbw_ew_addon:advanced_monitor@10",
-                "sbw_ew_addon:advanced_drone@10",
                 "superbwarfare:monitor@8",
                 "superbwarfare:drone@8",
                 "superbwarfare:charging_station@3",
                 "superbwarfare:thermal_imaging_goggles@4",
                 "electrodynamics:battery*1-2@8",
                 "electrodynamics:nightvisiongoggles@4",
+                "electrodynamics:circuitbasic*1-3@6",
                 "blackchannel:burner_phone@8",
                 "blackchannel:field_laptop@7",
                 "blackchannel:battery_cell*1-3@8",
@@ -642,7 +650,7 @@ public final class Config {
                 "blackchannel:satellite_firmware@2",
                 "ballistix:radargun@4",
                 "ballistix:proximitydetector@3"
-        ), o -> o instanceof String);
+        ), Config::balancedTechLoot);
         b.comment("Вышка работает как аплинк и тарелка: в этом радиусе от своей вышки связь есть.");
         TOWER_LINK_RADIUS = b.defineInRange("towerLinkRadius", 96, 16, 512);
         b.comment("Прибавка к радару телефона/ноутбука рядом со своей вышкой (в блоках).");

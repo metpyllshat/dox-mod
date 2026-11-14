@@ -488,18 +488,20 @@ public final class Ops {
             result(player, profile, "blackchannel.result.no_target");
             return;
         }
-        int nowCost = traceCost(profile, now(player.getServer()));
-        if (!pay(player, profile, nowCost)) return;
         ServerPlayer online = player.getServer().getPlayerList().getPlayer(target.id);
-        long now = now(player.getServer());
-        boolean live = online != null && SignalEnv.transmitting(online, target);
-        boolean memory = !target.lastDim.isEmpty() && now - target.lastPosTick < Config.MEMORY.get() * 20;
-        if (!live && !memory) {
-            profile.cdTrace = now + Config.TRACE_CD.get() * 20;
+        if (online == null) {
             result(player, profile, "blackchannel.result.no_carrier");
-            if (online != null && target.ids) alert(online, player, "blackchannel.chat.ids_trace");
             return;
         }
+        long now = now(player.getServer());
+        boolean live = SignalEnv.transmitting(online, target);
+        boolean memory = !target.lastDim.isEmpty() && now - target.lastPosTick < Config.MEMORY.get() * 20;
+        if (!live && !memory) {
+            result(player, profile, "blackchannel.result.no_carrier");
+            return;
+        }
+        int nowCost = traceCost(profile, now);
+        if (!pay(player, profile, nowCost)) return;
         boolean exploit = takeOptional(player, ModContent.EXPLOIT.get());
         RandomSource random = player.getRandom();
         int failPct = target.vpn >= 2 ? Config.TRACE_FAIL_DEEP.get() : target.vpn == 1 ? Config.TRACE_FAIL_VPN.get() : Config.TRACE_FAIL.get();
@@ -525,6 +527,16 @@ public final class Ops {
         for (dev.blackchannel.data.MatchData.TowerInfo inf : mm.towerInfos) {
             if (inf.owner != null && inf.owner.equals(profile.crew) && inf.disabledUntil <= now) { towerBeamPos = inf.pos; break; }
         }
+        double mapFactor = Bearings.mapFactor(player.getServer());
+        double alpha = Bearings.alpha(target, beam.samples, mapFactor);
+        if (SignalEnv.dishNear(player, profile, 128)) alpha *= 0.6;
+        if (exploit) alpha *= 0.65;
+        if (stale) alpha *= 1.25;
+        // Чем громче цель в эфире, тем точнее пеленг: болтуна находят быстро
+        if (target.noise > 0) alpha *= 1.0 - Math.min(0.35, target.noise / 300.0);
+        beam.alpha = Math.max(1.0, alpha);
+        // вторая башня сужает ещё
+        if (towerBeamPos != null) beam.alpha *= 0.7;
         if (towerBeamPos != null && profile.beams.size() < 8) {
             double tAngle = Bearings.angleTo(towerBeamPos.getX(), towerBeamPos.getZ(), x, z);
             if (target.vpn > 0) {
@@ -540,16 +552,6 @@ public final class Ops {
             profile.beams.add(tBeam);
             while (profile.beams.size() > 8) profile.beams.remove(0);
         }
-        double mapFactor = Bearings.mapFactor(player.getServer());
-        double alpha = Bearings.alpha(target, beam.samples, mapFactor);
-        if (SignalEnv.dishNear(player, profile, 128)) alpha *= 0.6;
-        if (exploit) alpha *= 0.65;
-        if (stale) alpha *= 1.25;
-        // Чем громче цель в эфире, тем точнее пеленг: болтуна находят быстро
-        if (target.noise > 0) alpha *= 1.0 - Math.min(0.35, target.noise / 300.0);
-        beam.alpha = Math.max(1.0, alpha);
-        // вторая башня сужает ещё
-        if (towerBeamPos != null) beam.alpha *= 0.7;
 
         double[] fix = Bearings.bestFix(profile, beam);
         profile.cdTrace = now + Config.TRACE_CD.get() * 20;

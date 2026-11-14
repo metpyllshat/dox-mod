@@ -93,13 +93,13 @@ public final class Minigame {
     private static final Map<UUID, Long> ALLY_WARN = new HashMap<>();
     private static final Map<String, Long> BEACON_ALERT = new HashMap<>();
     /**
-     * Множитель лута: база в конфиге рассчитана на 8 игроков и 24 схрона.
+     * Множитель лута: база в конфиге рассчитана на 8 игроков и 50 схронов.
      * На больших катках схронов на игрока меньше, поэтому вещи и стаки жирнее.
      */
     private static double LOOT_SCALE = 1.0;
     /** Полоса сверху: текущий этап катки и сколько до следующего. */
     private static ServerBossEvent stageBar;
-    // Схроны: около 24 на карту 1000×1000 с четырьмя отрядами за 90 минут
+    // Схроны: 100 на карту 1000x1000 независимо от числа игроков, волнами 50/25/25.
     private static final int CACHE_MIN = 8;
 
     private record LastHit(UUID attacker, long tick) {}
@@ -113,8 +113,8 @@ public final class Minigame {
     static final int CHUNK_READY = 1;
     static final int CHUNK_WAIT = 0;
     static final int CHUNK_FAIL = -1;
-    private static final long CHUNK_WAIT_LIMIT = 200L;
-    private static CompletableFuture<?> CHUNK_WAIT_FUTURE;
+    private static final long CHUNK_WAIT_LIMIT = 1200L;
+    private static CompletableFuture<Boolean> CHUNK_WAIT_FUTURE;
     private static int chunkWaitX = Integer.MIN_VALUE;
     private static int chunkWaitZ = Integer.MIN_VALUE;
     private static long chunkWaitSince;
@@ -127,8 +127,8 @@ public final class Minigame {
     /** Схроны начинаем ставить только после высадки, чтобы первые секунды никто не лагал. */
     private static final int CACHE_START_DELAY = 60;
     /** Доли волн: ранняя, средняя, остаток — поздняя. */
-    private static final double CACHE_EARLY_SHARE = 0.55;
-    private static final double CACHE_MID_SHARE = 0.30;
+    private static final double CACHE_EARLY_SHARE = 0.50;
+    private static final double CACHE_MID_SHARE = 0.25;
     /**
      * Лут в чужие сундуки кладём не в момент загрузки чанка (там нельзя менять мир),
      * а из тика, по нескольку контейнеров за раз.
@@ -503,12 +503,6 @@ public final class Minigame {
             try { InterestPoints.destroyAll(level, match); }
             catch (Exception e) { BlackChannelMod.LOGGER.warn("BlackChannel: deferred POI cleanup failed", e); }
         }
-        if (match.towersPlaced && !match.poisPlaced) {
-            if (InterestPoints.placeStep(level, match)) {
-                match.poisPlaced = true;
-                match.setDirty();
-            }
-        }
         // События вечера: ЭМИ-шторм, тишина, аукцион, сводка
         Evening.tick(server, match);
         // Вышки: крипта, сектор, перехват
@@ -534,10 +528,15 @@ public final class Minigame {
         }
         // Лут в найденные сундуки — по чуть-чуть каждый тик
         lootStep(match, level);
-        // Разбиваем placeCaches на тики (cacheTick хранит индекс следующего схрона).
-        // Ставим только текущую волну: следующая откроется на смене этапа.
-        if (match.towersPlaced && match.poisPlaced && waveOpen(match)) {
+        // Ранняя волна имеет приоритет над POI: схроны не должны ждать, пока найдутся
+        // площадки под все промышленные объекты. Между волнами свободное время получает POI.
+        if (match.towersPlaced && waveOpen(match)) {
             placeCacheStep(server, match, level);
+        } else if (match.towersPlaced && !match.poisPlaced) {
+            if (InterestPoints.placeStep(level, match)) {
+                match.poisPlaced = true;
+                match.setDirty();
+            }
         }
     }
 
@@ -764,14 +763,14 @@ public final class Minigame {
         if (level.getGameTime() < nextCacheTick) return;
         int index = match.cacheTick;
         if (index < 0 || index >= match.cachePositions.length) {
-            match.cacheTick = waveTarget(match);
-            announceWave(server, match);
+            BlackChannelMod.LOGGER.warn("BlackChannel: cache plan ended at {}/{}; rebuilding missing positions",
+                    index, match.cacheTotal);
+            prepareCaches(level, match);
             return;
         }
         BlockPos cand = match.cachePositions[index];
         if (cand == null) {
-            match.cacheTick++;
-            match.setDirty();
+            retryCacheSite(level, match, index, "empty candidate");
             return;
         }
         // Чанк грузится в фоне: тик сервера не стоит, генерация идёт в рабочих потоках.
@@ -780,14 +779,33 @@ public final class Minigame {
         long started = System.nanoTime();
         int status = chunkStatus(level, cand.getX() >> 4, cand.getZ() >> 4);
         if (status == CHUNK_WAIT) return;
-        // Уже загруженный чанк — ставим сразу; новый — только одну генерацию в секунду
+        if (status == CHUNK_FAIL) {
+            try {
+                // Редкий аварийный путь: квоту не теряем, один раз догружаем этот чанк синхронно.
+                level.getChunk(cand.getX() >> 4, cand.getZ() >> 4);
+            } catch (RuntimeException error) {
+                retryCacheSite(level, match, index, "chunk load failed");
+                return;
+            }
+        } else {
+            // Future уже закончил FULL-генерацию. getChunk удерживает результат на время записи блоков.
+            level.getChunk(cand.getX() >> 4, cand.getZ() >> 4);
+        }
         nextCacheTick = level.getGameTime() + (status == CHUNK_READY ? 4 : CACHE_GAP_TICKS);
-        match.cacheTick++;
-        match.setDirty();
-        if (status == CHUNK_READY) {
+        boolean placed = false;
+        try {
             int y = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, cand.getX(), cand.getZ());
             BlockPos feet = new BlockPos(cand.getX(), y, cand.getZ());
-            placeNearby(level, match, feet);
+            placed = placeNearby(level, match, feet, index);
+        } catch (RuntimeException error) {
+            BlackChannelMod.LOGGER.warn("BlackChannel: cache site {} failed", cand, error);
+        }
+        if (placed) {
+            match.cacheTick++;
+            match.cachePlacementRetries = 0;
+            match.setDirty();
+        } else {
+            retryCacheSite(level, match, index, "terrain rejected");
         }
         logStep("cache " + match.cacheTick + "/" + match.cacheTotal + " (волна " + (match.cacheWave + 1) + ")", started);
         if (!waveOpen(match)) announceWave(server, match);
@@ -797,18 +815,34 @@ public final class Minigame {
      * Схрон не пропадает, если точка не подходит (вода, склон, листва): пробуем другие места
      * в том же чанке, он уже загружен и пробы ничего не дергают в мире.
      */
-    private static void placeNearby(ServerLevel level, MatchData match, BlockPos first) {
+    private static boolean placeNearby(ServerLevel level, MatchData match, BlockPos first, int index) {
         RandomSource random = level.getRandom();
-        for (int attempt = 0; attempt < 8; attempt++) {
+        for (int attempt = 0; attempt < 24; attempt++) {
             int x = attempt == 0 ? first.getX() : (first.getX() & ~15) + 2 + random.nextInt(12);
             int z = attempt == 0 ? first.getZ() : (first.getZ() & ~15) + 2 + random.nextInt(12);
             int y = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
             BlockPos feet = new BlockPos(x, y, z);
             if (match.inside(feet) && !InterestPoints.occupies(match, feet, 1) && standableHere(level, feet)) {
-                placeChest(level, match, feet, random);
-                return;
+                if (placeChest(level, match, feet, random, plannedWavePool(match, index))) return true;
             }
         }
+        return false;
+    }
+
+    /** Неподходящий чанк заменяем другим, не уменьшая квоту текущей волны. */
+    private static void retryCacheSite(ServerLevel level, MatchData match, int index, String reason) {
+        match.cachePlacementRetries++;
+        BlockPos replacement = randomCachePosition(match, level.getRandom(),
+                java.util.Arrays.asList(match.cachePositions));
+        if (replacement != null && index >= 0 && index < match.cachePositions.length) {
+            match.cachePositions[index] = replacement;
+        }
+        nextCacheTick = level.getGameTime() + CACHE_GAP_TICKS;
+        if (match.cachePlacementRetries % 16 == 0) {
+            BlackChannelMod.LOGGER.warn("BlackChannel: cache {}/{} retried {} times ({})",
+                    index + 1, match.cacheTotal, match.cachePlacementRetries, reason);
+        }
+        match.setDirty();
     }
 
     /** Сообщение о том, что волна схронов расставлена: сколько уже в мире и какая это волна. */
@@ -831,12 +865,19 @@ public final class Minigame {
             return CHUNK_READY;
         }
         long now = level.getGameTime();
-        if (CHUNK_WAIT_FUTURE == null || chunkWaitX != cx || chunkWaitZ != cz) {
+        if (CHUNK_WAIT_FUTURE != null && (chunkWaitX != cx || chunkWaitZ != cz)) {
+            // Один общий запрос не заменяем другим: иначе вышки, POI и схроны отменяли
+            // загрузку друг друга каждый тик.
+            if (!CHUNK_WAIT_FUTURE.isDone()) return CHUNK_WAIT;
+            resetChunkWait();
+        }
+        if (CHUNK_WAIT_FUTURE == null) {
             // ServerChunkCache#getChunkFuture blocks when invoked on the server thread.
             // Its off-thread branch safely schedules the actual request back onto the chunk executor.
             CHUNK_WAIT_FUTURE = CompletableFuture.supplyAsync(
                     () -> level.getChunkSource().getChunkFuture(cx, cz, ChunkStatus.FULL, true),
-                    Util.backgroundExecutor()).thenCompose(future -> future);
+                    Util.backgroundExecutor()).thenCompose(future -> future)
+                    .handle((result, error) -> error == null && result != null && result.left().isPresent());
             chunkWaitX = cx;
             chunkWaitZ = cz;
             chunkWaitSince = now;
@@ -844,12 +885,15 @@ public final class Minigame {
         }
         if (!CHUNK_WAIT_FUTURE.isDone()) {
             if (now - chunkWaitSince <= CHUNK_WAIT_LIMIT) return CHUNK_WAIT;
+            CHUNK_WAIT_FUTURE.cancel(false);
             resetChunkWait();
             return CHUNK_FAIL;
         }
-        // Будущее готово, но в видимой карте чанка нет: не гоняемся за ним повторно
+        // Успешный результат FULL достаточен. getChunkNow может увидеть его тиком позже,
+        // но вызывающий код безопасно удержит уже сгенерированный чанк через getChunk.
+        boolean ready = Boolean.TRUE.equals(CHUNK_WAIT_FUTURE.getNow(false));
         resetChunkWait();
-        return CHUNK_FAIL;
+        return ready ? CHUNK_READY : CHUNK_FAIL;
     }
 
     private static void resetChunkWait() {
@@ -978,7 +1022,7 @@ public final class Minigame {
         level.setBlock(spot, Blocks.CHEST.defaultBlockState()
                 .setValue(ChestBlock.FACING, Direction.from2DDataValue(random.nextInt(4))), 3);
         if (!(level.getBlockEntity(spot) instanceof ChestBlockEntity chest)) return;
-        int airItems = Math.max(1, (int) Math.round(Config.AIRDROP_ITEMS.get() * itemsScale()));
+        int airItems = Config.AIRDROP_ITEMS.get();
         addStacks(chest, rollLoot(Config.CACHE_AIRDROP.get(), airItems, random));
         chest.setCustomName(Component.translatable("block.blackchannel.field_cache"));
         chest.getPersistentData().putBoolean("bcLoot", true);
@@ -1026,6 +1070,9 @@ public final class Minigame {
         logStep("base " + base.crew() + " at " + feet.toShortString(), started);
         if (DEPLOY.isEmpty() && borderPending) {
             long now = level.getGameTime();
+            // Базы могли съехать к суше на сотни блоков. Пересчитываем план уже по их
+            // фактическим якорям, пока ни один схрон ещё не успел появиться.
+            prepareCaches(level, match);
             match.matchStartTick = now;
             match.pvpFreeUntil = now + Config.PVP_FREE_SECONDS.get() * 20L;
             match.nextAirdropTick = Config.AIRDROP_ENABLED.get()
@@ -1179,6 +1226,10 @@ public final class Minigame {
             } else if (pool.startsWith("poi_")) {
                 queuePoiLoot(be.getBlockPos(), pool.substring(4));
             } else {
+                // Только ещё не раскрытая loot table отличает сундук структуры от
+                // поставленного игроком контейнера. Последний не трогаем вообще.
+                CompoundTag saved = box.saveWithoutMetadata();
+                if (!saved.contains("LootTable", Tag.TAG_STRING)) continue;
                 if (LOOT_QUEUE.size() >= LOOT_QUEUE_LIMIT) return;
                 LOOT_QUEUE.add(be.getBlockPos().immutable());
             }
@@ -1239,7 +1290,7 @@ public final class Minigame {
             boolean tower = !TOWER_LOOT_QUEUE.isEmpty();
             PoiLootJob poi = !tower && !POI_LOOT_QUEUE.isEmpty() ? POI_LOOT_QUEUE.poll() : null;
             BlockPos pos = tower ? TOWER_LOOT_QUEUE.poll() : (poi != null ? poi.pos() : LOOT_QUEUE.poll());
-            if (pos == null) return;
+            if (pos == null) continue;
             if (!level.isLoaded(pos)) continue;
             if (!(level.getBlockEntity(pos) instanceof RandomizableContainerBlockEntity box)) continue;
             if (!isContainer(box.getBlockState().getBlock())) continue;
@@ -1869,6 +1920,19 @@ public final class Minigame {
         }
         if (!(event.getLevel() instanceof ServerLevel level)) return;
         if (!isContainer(level.getBlockState(event.getPos()).getBlock())) return;
+        MatchData match = MatchData.get(player.getServer());
+        // Очередь лута не переживает рестарт сервера. На первом открытии безопасно
+        // достраиваем содержимое POI по его сохранённому маркеру.
+        if (match.active && Str.dim(level).equals(match.dim)
+                && level.getBlockEntity(event.getPos()) instanceof RandomizableContainerBlockEntity box
+                && !box.getPersistentData().getBoolean("bcLoot")) {
+            String pool = box.getPersistentData().getString("bcLootPool");
+            if (pool.startsWith("poi_")) {
+                injectLoot(level, match, box, poiPool(pool.substring(4)), Config.POI_LOOT_ROLLS.get());
+            } else if (pool.equals("tower")) {
+                injectLoot(level, match, box, Config.CACHE_TOWER.get(), Config.TOWER_LOOT_ROLLS.get());
+            }
+        }
         TrapData data = TrapData.get(player.getServer());
         TrapData.Trap trap = data.at(Str.dim(level), event.getPos());
         if (trap != null) {
@@ -2214,7 +2278,9 @@ public final class Minigame {
         int gap = match.active && match.spread > 0
                 ? match.spread
                 : minSpread(match, online);
-        int caches = cacheCount(match);
+        String caches = match.active
+                ? Math.max(0, match.cacheTick) + "/" + Math.max(0, match.cacheTotal)
+                : Integer.toString(cacheCount(match));
         String center = match.centerSet ? match.centerX + " " + match.centerY + " " + match.centerZ : "-";
         String crewShown = crew;
         String state = match.active ? "on" : "off";
@@ -2645,6 +2711,11 @@ public final class Minigame {
         give(player, new ItemStack(Items.STONE_HOE));
         give(player, new ItemStack(Items.STONE_AXE));
         give(player, new ItemStack(Items.STONE_PICKAXE));
+        // Короткий bootstrap на первый схрон; полноценный детектор всё ещё надо скрафтить.
+        ItemStack detector = new ItemStack(ModContent.DETECTOR.get());
+        int starterUses = Math.min(12, detector.getMaxDamage());
+        detector.setDamageValue(Math.max(0, detector.getMaxDamage() - starterUses));
+        give(player, detector);
         give(player, new ItemStack(Items.BREAD, 2));
         match.kitted.put(player.getUUID(), true);
     }
@@ -2939,46 +3010,70 @@ public final class Minigame {
         match.keepSaved = false;
     }
 
-    /**
-     * Сколько схронов ставить. Эталон: карта 1000×1000 и 4 отряда — 14 схронов.
-     * Линейно по числу отрядов и стороне карты, с корнем от длительности:
-     * стандарт 1500x1500, 4 отряда, 90 минут — около 75 схронов.
-     */
+    /** Число схронов масштабируется только по площади карты. */
     public static int cacheCount(MatchData match) {
         int side = Math.max(2, match.size);
-        // Чем дольше катка, тем больше схронов: иначе всё найдут в первые полчаса и карта опустеет.
-        // Корень, а не линейно: за 90 минут игрок не успевает обыскать вдвое больше сундуков.
-        double longer = Math.sqrt(Mth.clamp(Config.MATCH_DURATION_MINUTES.get() / 30.0, 0.5, 6.0));
-        double raw = Config.CACHES_PER_1000.get() * side / 1000.0 * longer;
+        double areaMillions = ((double) side * side) / 1_000_000.0D;
+        double raw = Config.CACHES_PER_MILLION.get() * areaMillions;
         return Mth.clamp((int) Math.round(raw), CACHE_MIN, Config.CACHES_MAX.get());
     }
 
     private static void prepareCaches(ServerLevel level, MatchData match) {
         int count = cacheCount(match);
-        int avoid = Math.min(150, Math.max(32, match.size / 8));
         RandomSource random = level.getRandom();
-        int half = Math.max(8, match.size / 2 - 8);
         List<BlockPos> positions = new ArrayList<>();
-        int guard = 0;
-        // Только арифметика: чанки грузим потом, по одному за тик
-        while (positions.size() < count && guard++ < count * 16) {
-            int x = match.centerX + random.nextInt(half * 2 + 1) - half;
-            int z = match.centerZ + random.nextInt(half * 2 + 1) - half;
-            if (crowded(match, x, z, avoid)) continue;
-            // Ставим точку в середину своего чанка: иначе проверка земли дёргает соседние чанки
-            x = (x & ~15) + 2 + random.nextInt(12);
-            z = (z & ~15) + 2 + random.nextInt(12);
-            positions.add(new BlockPos(x, match.centerY, z));
+        // Только арифметика: чанки грузим потом, по одному за тик. Каждый схрон получает
+        // собственный чанк, чтобы совпавшие случайные координаты не уменьшали реальную квоту.
+        while (positions.size() < count) {
+            BlockPos candidate = randomCachePosition(match, random, positions);
+            if (candidate == null) break;
+            positions.add(candidate);
         }
         match.cachePositions = positions.toArray(new BlockPos[0]);
         match.cacheTotal = positions.size();
         match.cacheTick = 0;
+        match.cachePlacementRetries = 0;
         match.cacheWave = 0;
-        // Волны: 55% схронов в начале, 30% на смене на средний этап, остальное в late.
-        // Раньше все схроны ставились сразу и всегда с ранним лутом, поэтому волн никто не видел.
+        // Для карты 1000x1000 по умолчанию это ровно 50 / 25 / 25.
         int early = (int) Math.round(match.cacheTotal * CACHE_EARLY_SHARE);
         int mid = Math.max(early, (int) Math.round(match.cacheTotal * (CACHE_EARLY_SHARE + CACHE_MID_SHARE)));
         match.cacheMarks = new int[]{Math.min(early, match.cacheTotal), Math.min(mid, match.cacheTotal), match.cacheTotal};
+        match.setDirty();
+        if (match.cacheTotal < count) {
+            BlackChannelMod.LOGGER.warn("BlackChannel: planned only {}/{} unique cache chunks", match.cacheTotal, count);
+        }
+    }
+
+    /** Случайная точка в ещё не занятом чанке, вдали от баз и других схронов. */
+    private static BlockPos randomCachePosition(MatchData match, RandomSource random, Iterable<BlockPos> occupied) {
+        int avoidBases = Math.min(150, Math.max(32, match.size / 8));
+        int half = Math.max(8, match.size / 2 - 8);
+        for (int attempt = 0; attempt < 512; attempt++) {
+            int x = match.centerX + random.nextInt(half * 2 + 1) - half;
+            int z = match.centerZ + random.nextInt(half * 2 + 1) - half;
+            // Точка внутри чанка: проверка поверхности не дёргает соседние чанки.
+            x = (x & ~15) + 2 + random.nextInt(12);
+            z = (z & ~15) + 2 + random.nextInt(12);
+            if (crowded(match, x, z, avoidBases)) continue;
+            BlockPos candidate = new BlockPos(x, match.centerY, z);
+            if (!match.inside(candidate) || InterestPoints.occupies(match, candidate, 8)) continue;
+            boolean conflict = false;
+            for (BlockPos other : occupied) {
+                if (other == null) continue;
+                if ((other.getX() >> 4) == (x >> 4) && (other.getZ() >> 4) == (z >> 4)) {
+                    conflict = true;
+                    break;
+                }
+                long dx = other.getX() - x;
+                long dz = other.getZ() - z;
+                if (dx * dx + dz * dz < 24L * 24L) {
+                    conflict = true;
+                    break;
+                }
+            }
+            if (!conflict) return candidate;
+        }
+        return null;
     }
 
     /**
@@ -3093,14 +3188,21 @@ public final class Minigame {
         return level.getFluidState(ground).isEmpty();
     }
 
-    private static boolean placeChest(ServerLevel level, MatchData match, BlockPos feet, RandomSource random) {
+    private static boolean placeChest(ServerLevel level, MatchData match, BlockPos feet, RandomSource random,
+                                      List<? extends String> pool) {
         // Сундук под слоем каменистой земли
         BlockPos chestPos = feet.below();
         Direction facing = Direction.from2DDataValue(random.nextInt(4));
-        level.setBlock(chestPos, Blocks.CHEST.defaultBlockState().setValue(ChestBlock.FACING, facing), 3);
-        level.setBlock(feet, Blocks.COARSE_DIRT.defaultBlockState(), 3);
-        if (!(level.getBlockEntity(chestPos) instanceof ChestBlockEntity chest)) return false;
-        fill(chest, random, wavePool(match, level.getGameTime()));
+        BlockState oldGround = level.getBlockState(chestPos);
+        BlockState oldCover = level.getBlockState(feet);
+        if (!level.setBlock(chestPos, Blocks.CHEST.defaultBlockState().setValue(ChestBlock.FACING, facing), 3)
+                || !level.setBlock(feet, Blocks.COARSE_DIRT.defaultBlockState(), 3)
+                || !(level.getBlockEntity(chestPos) instanceof ChestBlockEntity chest)) {
+            level.setBlock(chestPos, oldGround, 3);
+            level.setBlock(feet, oldCover, 3);
+            return false;
+        }
+        fill(chest, random, pool);
         chest.setCustomName(Component.translatable("block.blackchannel.field_cache"));
         chest.getPersistentData().putBoolean("bcLoot", true);
         chest.setChanged();
@@ -3110,10 +3212,7 @@ public final class Minigame {
         return true;
     }
 
-    /**
-     * Лут кладётся в любой сундук или бочку в зоне матча, а не только в данжах.
-     * Сгенерированный таблицей лут заменяется нашим, из игроцкого сундука ничего не выкидываем.
-     */
+    /** Добавляет ресурсы к ещё не раскрытому сундуку структуры, не удаляя ванильный лут. */
     private static void injectLoot(ServerLevel level, MatchData match, RandomizableContainerBlockEntity box,
                                    List<? extends String> pool, int rolls) {
         if (box.getPersistentData().getBoolean("bcLoot")) return;
@@ -3127,11 +3226,9 @@ public final class Minigame {
         }
         CompoundTag saved = box.saveWithoutMetadata();
         // 1.20.1 не отдаёт id таблицы методом. Он лежит в теге, пока сундук не открыли.
-        boolean generated = saved.contains("LootTable", 8);
-        if (generated) {
+        boolean pendingLootTable = saved.contains("LootTable", Tag.TAG_STRING);
+        if (pendingLootTable) {
             box.unpackLootTable(null);
-            // Ванильный лут заменяется, иначе наши вещи просто дописываются в пустые слоты
-            box.clearContent();
         }
         addStacks(box, stacks);
         box.getPersistentData().putBoolean("bcLoot", true);
@@ -3148,6 +3245,14 @@ public final class Minigame {
         long elapsed = Math.max(0L, now - match.matchStartTick);
         if (elapsed * 3L < length) return Config.CACHE_EARLY.get();
         if (elapsed * 3L < length * 2L) return Config.CACHE_MID.get();
+        return Config.CACHE_LATE.get();
+    }
+
+    /** Плановый схрон не меняет тир лута, даже если его чанк загрузился с задержкой. */
+    private static List<? extends String> plannedWavePool(MatchData match, int index) {
+        if (match.cacheMarks == null || match.cacheMarks.length != 3) return Config.CACHE_EARLY.get();
+        if (index < match.cacheMarks[0]) return Config.CACHE_EARLY.get();
+        if (index < match.cacheMarks[1]) return Config.CACHE_MID.get();
         return Config.CACHE_LATE.get();
     }
 
@@ -3253,11 +3358,13 @@ public final class Minigame {
             int n = chosen.min() == chosen.max()
                     ? chosen.min()
                     : chosen.min() + random.nextInt(chosen.max() - chosen.min() + 1);
-            // Стак тоже жирнее на больших катках, но не больше максимума предмета
+            // Стак тоже жирнее на больших катках, но оружие, броню и инструменты нельзя
+            // насильно складывать по несколько штук в одном слоте.
             int scaled = (int) Math.round(n * stackScale());
-            ItemStack stack = new ItemStack(chosen.item(), Math.max(1, Math.min(64, scaled)));
+            ItemStack stack = new ItemStack(chosen.item());
             // NBT копируем: у оружия TACZ именно в нём лежит, какой это ствол
             if (chosen.nbt() != null) stack.setTag(chosen.nbt().copy());
+            stack.setCount(Mth.clamp(scaled, 1, stack.getMaxStackSize()));
             out.add(stack);
         }
         ensureAmmo(out, random);
@@ -3391,13 +3498,33 @@ public final class Minigame {
     }
 
     private static void addStacks(RandomizableContainerBlockEntity box, List<ItemStack> stacks) {
-        int slot = 0;
-        for (ItemStack stack : stacks) {
-            if (stack == null || stack.isEmpty()) continue;
-            while (slot < box.getContainerSize() && !box.getItem(slot).isEmpty()) slot++;
-            if (slot >= box.getContainerSize()) return;
-            box.setItem(slot, stack);
-            slot++;
+        for (ItemStack source : stacks) {
+            if (source == null || source.isEmpty()) continue;
+            ItemStack remaining = source.copy();
+            for (int slot = 0; slot < box.getContainerSize() && !remaining.isEmpty(); slot++) {
+                ItemStack present = box.getItem(slot);
+                if (present.isEmpty() || !ItemStack.isSameItemSameTags(present, remaining)) continue;
+                int room = Math.max(0, present.getMaxStackSize() - present.getCount());
+                if (room <= 0) continue;
+                int moved = Math.min(room, remaining.getCount());
+                present.grow(moved);
+                remaining.shrink(moved);
+            }
+            while (!remaining.isEmpty()) {
+                int empty = -1;
+                for (int slot = 0; slot < box.getContainerSize(); slot++) {
+                    if (box.getItem(slot).isEmpty()) {
+                        empty = slot;
+                        break;
+                    }
+                }
+                if (empty < 0) break;
+                int moved = Math.min(remaining.getCount(), remaining.getMaxStackSize());
+                ItemStack placed = remaining.copy();
+                placed.setCount(moved);
+                box.setItem(empty, placed);
+                remaining.shrink(moved);
+            }
         }
     }
 

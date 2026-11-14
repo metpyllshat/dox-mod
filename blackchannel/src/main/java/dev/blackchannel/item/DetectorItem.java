@@ -37,6 +37,11 @@ public class DetectorItem extends Item {
     }
 
     @Override
+    public int getMaxDamage(ItemStack stack) {
+        return Config.DETECTOR_USES.get();
+    }
+
+    @Override
     public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
         ItemStack stack = player.getItemInHand(hand);
         if (level.isClientSide || !(player instanceof ServerPlayer sp)) {

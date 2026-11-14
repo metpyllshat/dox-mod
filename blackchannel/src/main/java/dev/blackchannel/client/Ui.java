@@ -88,6 +88,46 @@ public final class Ui {
         for (int line = y; line < y + h; line += 3) g.fill(x, line, x + w, line + 1, color);
     }
 
+    /** Однопиксельная линия для схем и индикаторов. */
+    public static void line(GuiGraphics g, int x0, int y0, int x1, int y1, int color) {
+        int dx = Math.abs(x1 - x0);
+        int sx = x0 < x1 ? 1 : -1;
+        int dy = -Math.abs(y1 - y0);
+        int sy = y0 < y1 ? 1 : -1;
+        int err = dx + dy;
+        while (true) {
+            g.fill(x0, y0, x0 + 1, y0 + 1, color);
+            if (x0 == x1 && y0 == y1) break;
+            int twice = err * 2;
+            if (twice >= dy) {
+                err += dy;
+                x0 += sx;
+            }
+            if (twice <= dx) {
+                err += dx;
+                y0 += sy;
+            }
+        }
+    }
+
+    /** Линия со стрелкой, чтобы направление пеленга читалось без подписи. */
+    public static void arrow(GuiGraphics g, int x0, int y0, int x1, int y1, int color) {
+        line(g, x0, y0, x1, y1, color);
+        double length = Math.hypot(x1 - x0, y1 - y0);
+        if (length < 3.0) return;
+        double ux = (x1 - x0) / length;
+        double uy = (y1 - y0) / length;
+        double px = -uy;
+        double py = ux;
+        int baseX = (int) Math.round(x1 - ux * 4.0);
+        int baseY = (int) Math.round(y1 - uy * 4.0);
+        int leftX = (int) Math.round(baseX + px * 2.0);
+        int leftY = (int) Math.round(baseY + py * 2.0);
+        int rightX = (int) Math.round(baseX - px * 2.0);
+        int rightY = (int) Math.round(baseY - py * 2.0);
+        fillTri(g, x1, y1, leftX, leftY, rightX, rightY, color);
+    }
+
     // ---------- кнопки ----------
 
     public static void button(GuiGraphics g, Font font, List<Hit> hits, int x, int y, int w, int h,
@@ -262,6 +302,28 @@ public final class Ui {
     }
 
     public static void blip(GuiGraphics g, int cx, int cy, int radius, int range, int dx, int dz, int color) {
+        int[] point = radarPoint(cx, cy, radius, range, dx, dz);
+        int px = point[0];
+        int py = point[1];
+        g.fill(px - 1, py - 1, px + 2, py + 2, color);
+        g.fill(px - 2, py, px + 3, py + 1, 0x55000000);
+    }
+
+    /** Вышка крупнее обычной отметки; перечёркивание означает, что она отключена. */
+    public static void towerBlip(GuiGraphics g, int cx, int cy, int radius, int range, int dx, int dz,
+                                 int color, boolean disabled) {
+        int[] point = radarPoint(cx, cy, radius, range, dx, dz);
+        int px = point[0];
+        int py = point[1];
+        g.fill(px, py - 2, px + 1, py + 3, color);
+        g.fill(px - 2, py, px + 3, py + 1, color);
+        if (disabled) {
+            line(g, px - 2, py - 2, px + 2, py + 2, AMBER);
+            line(g, px - 2, py + 2, px + 2, py - 2, AMBER);
+        }
+    }
+
+    private static int[] radarPoint(int cx, int cy, int radius, int range, int dx, int dz) {
         float sx = dx / (float) Math.max(1, range);
         float sz = dz / (float) Math.max(1, range);
         float mag = (float) Math.sqrt(sx * sx + sz * sz);
@@ -271,8 +333,7 @@ public final class Ui {
         }
         int px = cx + Math.round(sx * (radius - 3));
         int py = cy + Math.round(sz * (radius - 3));
-        g.fill(px - 1, py - 1, px + 2, py + 2, color);
-        g.fill(px - 2, py, px + 3, py + 1, 0x55000000);
+        return new int[]{px, py};
     }
 
     /** Луч пеленга на радаре: точка приёма в мире, направление в градусах. */
