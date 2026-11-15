@@ -1,5 +1,6 @@
 package dev.blackchannel.logic;
 
+import dev.blackchannel.data.MatchData;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.Level;
 
@@ -16,6 +17,23 @@ public final class Str {
     };
 
     private Str() {}
+
+    public static String sector(MatchData match, int x, int z) {
+        if (match == null || match.size <= 0) return "?";
+        int cells = 8;
+        double minX = match.centerX - match.size / 2.0;
+        double minZ = match.centerZ - match.size / 2.0;
+        int col = Math.max(0, Math.min(cells - 1, (int) Math.floor((x - minX) * cells / match.size)));
+        int row = Math.max(0, Math.min(cells - 1, (int) Math.floor((z - minZ) * cells / match.size)));
+        return String.valueOf((char) ('A' + col)) + (row + 1);
+    }
+
+    public static String direction(double dx, double dz) {
+        if (Math.abs(dx) < 0.001 && Math.abs(dz) < 0.001) return "HERE";
+        double degrees = (Math.toDegrees(Math.atan2(dx, -dz)) + 360.0) % 360.0;
+        String[] names = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+        return names[(int) Math.floor((degrees + 22.5) / 45.0) & 7];
+    }
 
     public static String norm(String s) {
         if (s == null) return "";

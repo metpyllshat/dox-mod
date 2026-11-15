@@ -51,6 +51,7 @@ public class PhoneScreen extends AbstractContainerScreen<Menus.PhoneMenu> {
     private int chatScroll;
     private int marketTab;
     private int marketPage;
+    private boolean strategicMap;
     private int listPick = -1;
     private String shopPick = "";
     private ItemStack hoverStack = ItemStack.EMPTY;
@@ -237,7 +238,8 @@ public class PhoneScreen extends AbstractContainerScreen<Menus.PhoneMenu> {
         g.drawString(this.font, Ui.t("screen.blackchannel.beams"), x + 8, by, Ui.MUTED, false);
         by += 10;
         int shown = 0;
-        for (ClientState.BeamRow beam : ClientState.beams) {
+        for (int i = ClientState.beams.size() - 1; i >= 0; i--) {
+            ClientState.BeamRow beam = ClientState.beams.get(i);
             if (shown >= 2) break;
             String text = beam.handle + " " + Math.round(beam.angle) + "° ±" + Math.round(beam.alpha)
                     + (beam.samples > 1 ? " x" + beam.samples : "");
@@ -254,7 +256,8 @@ public class PhoneScreen extends AbstractContainerScreen<Menus.PhoneMenu> {
         int rows = 0;
         for (ClientState.IntelRow row : latestIntel()) {
             if (ty > y + BOTTOM - 10 || rows >= 2) break;
-            String text = Ui.t("screen.blackchannel.point") + " " + row.handle + " ±" + row.err + " · " + age(row.age);
+            String text = Ui.t("screen.blackchannel.point") + " " + row.handle + " · " + row.sector
+                    + " ±" + row.err + " · " + age(row.age);
             g.drawString(this.font, Ui.trim(this.font, text, W - 20), x + 8, ty, row.stale ? Ui.MUTED : Ui.GREEN, false);
             ty += 10;
             rows++;
@@ -264,6 +267,14 @@ public class PhoneScreen extends AbstractContainerScreen<Menus.PhoneMenu> {
     // ---------- КАРТА ----------
 
     private void drawMap(GuiGraphics g, int x, int y) {
+        Ui.button(g, this.font, hits, x + 8, y + TOP, 44, 11, Ui.t("screen.blackchannel.map.local"), null,
+                !strategicMap, "mapmode", "local");
+        Ui.button(g, this.font, hits, x + 54, y + TOP, 50, 11, Ui.t("screen.blackchannel.map.strategic"), null,
+                strategicMap, "mapmode", "strategic");
+        if (strategicMap) {
+            drawStrategicMap(g, x, y);
+            return;
+        }
         int cx = x + 56;
         int cy = y + 124;
         int r = 48;
@@ -278,10 +289,10 @@ public class PhoneScreen extends AbstractContainerScreen<Menus.PhoneMenu> {
             double px = this.minecraft.player.getX();
             double pz = this.minecraft.player.getZ();
             for (ClientState.BeamRow beam : ClientState.beams) {
-                Ui.ray(g, cx, cy, r, ClientState.radarR, beam.ox - (int) px, beam.oz - (int) pz, beam.angle, Ui.AMBER);
+                Ui.ray(g, cx, cy, r, ClientState.radarR, 0, 0, beam.angle, Ui.AMBER);
             }
             for (ClientState.Blip blip : ClientState.blips) {
-                Ui.blip(g, cx, cy, r, ClientState.radarR, blip.dx(), blip.dz(), Ui.blipColor(blip.kind()));
+                Ui.blip(g, cx, cy, r, blip.range(), blip.dx(), blip.dz(), Ui.blipColor(blip.kind()));
             }
             if (ClientState.nodeActive) {
                 int ndx = ClientState.nodeX - (int) px;
@@ -291,7 +302,11 @@ public class PhoneScreen extends AbstractContainerScreen<Menus.PhoneMenu> {
             for (ClientState.TowerRow tw : ClientState.towers) {
                 int tdx = tw.x - (int) px;
                 int tdz = tw.z - (int) pz;
-                Ui.towerBlip(g, cx, cy, r, ClientState.radarR, tdx, tdz, towerColor(tw), tw.disabled);
+                int towerRange = ClientState.cfg("structurePhone", 180)
+                        + (ClientState.dish ? ClientState.cfg("dishBonus", 80) : 0);
+                if ((long) tdx * tdx + (long) tdz * tdz <= (long) towerRange * towerRange) {
+                    Ui.towerBlip(g, cx, cy, r, towerRange, tdx, tdz, towerColor(tw), tw.disabled);
+                }
             }
             Ui.selfArrow(g, cx, cy, this.minecraft.player.getYRot());
         }
@@ -317,6 +332,12 @@ public class PhoneScreen extends AbstractContainerScreen<Menus.PhoneMenu> {
         int rw = W - 120;
         int ly = y + TOP;
         int bottom = y + BOTTOM;
+        if (ClientState.beaconMaxIntegrity > 0) {
+            String beacon = ClientState.tip("screen.blackchannel.beacon.status", ClientState.beaconTier,
+                    ClientState.beaconIntegrity, ClientState.beaconMaxIntegrity);
+            g.drawString(this.font, Ui.trim(this.font, beacon, rw), rx, ly, Ui.GREEN, false);
+            ly += 10;
+        }
         g.drawString(this.font, Ui.t("screen.blackchannel.contacts"), rx, ly, Ui.MUTED, false);
         ly += 10;
         int n = 0;
@@ -361,15 +382,78 @@ public class PhoneScreen extends AbstractContainerScreen<Menus.PhoneMenu> {
         }
         for (ClientState.IntelRow row : latestIntel()) {
             if (ly > bottom - 10) break;
-            g.drawString(this.font, Ui.trim(this.font, row.handle + " ±" + row.err, rw), rx, ly,
+            g.drawString(this.font, Ui.trim(this.font, row.handle + " · " + row.sector + " ±" + row.err, rw), rx, ly,
                     row.stale ? Ui.MUTED : Ui.GREEN, false);
             ly += 10;
         }
         for (ClientState.TrackRow track : ClientState.trackers) {
             if (ly > bottom - 10) break;
             String text = (track.live() ? Ui.t("screen.blackchannel.track.live") : Ui.t("screen.blackchannel.track.was"))
-                    + " " + track.x() + " " + track.z();
+                    + " " + track.direction() + (track.distance() >= 0 ? " · " + track.distance() + "m" : "");
             g.drawString(this.font, Ui.trim(this.font, text, rw), rx, ly, track.live() ? Ui.AMBER : Ui.MUTED, false);
+            ly += 10;
+        }
+    }
+
+    private void drawStrategicMap(GuiGraphics g, int x, int y) {
+        int left = x + 8;
+        int top = y + TOP + 15;
+        int size = 96;
+        int cell = size / 8;
+        Ui.well(g, left, top, size, size);
+        for (ClientState.SectorRow sector : ClientState.sectors) {
+            int color = sector.beacons() > 0 ? 0x6648A9FF : 0x66E36A4A;
+            int sx = left + sector.col() * cell;
+            int sy = top + sector.row() * cell;
+            g.fill(sx + 1, sy + 1, sx + cell, sy + cell, color);
+        }
+        for (int i = 0; i <= 8; i++) {
+            g.fill(left + i * cell, top, left + i * cell + 1, top + size, 0xFF2B3A32);
+            g.fill(left, top + i * cell, left + size, top + i * cell + 1, 0xFF2B3A32);
+        }
+        int mapSize = Math.max(1, ClientState.matchSize);
+        double minX = ClientState.matchCenterX - mapSize / 2.0;
+        double minZ = ClientState.matchCenterZ - mapSize / 2.0;
+        for (ClientState.TowerRow tower : ClientState.towers) {
+            int px = left + (int) Math.round((tower.x - minX) * size / mapSize);
+            int py = top + (int) Math.round((tower.z - minZ) * size / mapSize);
+            if (px < left || px > left + size || py < top || py > top + size) continue;
+            int color = towerColor(tower);
+            g.fill(px - 2, py, px + 3, py + 1, color);
+            g.fill(px, py - 2, px + 1, py + 3, color);
+        }
+        g.drawString(this.font, "N", left + size / 2 - 2, top + 2, Ui.MUTED, false);
+        for (int i = 0; i < 8; i++) {
+            g.drawString(this.font, String.valueOf((char) ('A' + i)), left + i * cell + 3, top + size + 2, Ui.MUTED, false);
+        }
+
+        int rx = x + 112;
+        int rw = W - 120;
+        int ly = y + TOP;
+        int bottom = y + BOTTOM;
+        if (ClientState.beaconMaxIntegrity > 0) {
+            g.drawString(this.font, Ui.trim(this.font, ClientState.tip("screen.blackchannel.beacon.status",
+                    ClientState.beaconTier, ClientState.beaconIntegrity, ClientState.beaconMaxIntegrity), rw), rx, ly, Ui.GREEN, false);
+            ly += 12;
+        }
+        g.drawString(this.font, Ui.t("screen.blackchannel.sectors"), rx, ly, Ui.MUTED, false);
+        ly += 10;
+        for (ClientState.SectorRow sector : ClientState.sectors) {
+            if (ly > bottom - 10) break;
+            String name = String.valueOf((char) ('A' + sector.col())) + (sector.row() + 1);
+            String text = name + " · P" + sector.players() + " B" + sector.beacons();
+            g.drawString(this.font, Ui.trim(this.font, text, rw), rx, ly, sector.beacons() > 0 ? Ui.BLUE : Ui.RED, false);
+            ly += 10;
+        }
+        if (ClientState.sectors.isEmpty()) {
+            g.drawString(this.font, Ui.t("screen.blackchannel.empty"), rx, ly, Ui.MUTED, false);
+            ly += 12;
+        }
+        g.drawString(this.font, Ui.t("screen.blackchannel.tower.title"), rx, ly, Ui.MUTED, false);
+        ly += 10;
+        for (ClientState.TowerRow tower : ClientState.towers) {
+            if (ly > bottom - 10) break;
+            g.drawString(this.font, Ui.trim(this.font, towerLabel(tower), rw), rx, ly, towerColor(tower), false);
             ly += 10;
         }
     }
@@ -382,7 +466,7 @@ public class PhoneScreen extends AbstractContainerScreen<Menus.PhoneMenu> {
     private static String towerLabel(ClientState.TowerRow tower) {
         String key = tower.owner.isEmpty() ? "screen.blackchannel.tower.free"
                 : tower.own ? "screen.blackchannel.tower.mine" : "screen.blackchannel.tower.enemy";
-        String label = ClientState.tip(key, tower.x, tower.z);
+        String label = Ui.t(key);
         return tower.disabled ? label + " · " + Ui.t("screen.blackchannel.tower.disabled") : label;
     }
 
@@ -432,7 +516,7 @@ public class PhoneScreen extends AbstractContainerScreen<Menus.PhoneMenu> {
             for (ClientState.DeanonRow row : ClientState.heard) {
                 if (ly > bottom - 10 || n >= 3) break;
                 String name = row.name() != null && !row.name().isEmpty() ? row.name() : "?";
-                g.drawString(this.font, Ui.trim(this.font, row.handle() + " — " + name, W - 20), x + 8, ly, name.equals("?") ? Ui.MUTED : Ui.GREEN, false);
+                g.drawString(this.font, Ui.trim(this.font, name, W - 20), x + 8, ly, name.equals("?") ? Ui.MUTED : Ui.GREEN, false);
                 ly += 10;
                 n++;
             }
@@ -752,6 +836,7 @@ public class PhoneScreen extends AbstractContainerScreen<Menus.PhoneMenu> {
         Sfx.play("ui.click");
         switch (hit.action()) {
             case "tab" -> tab = Integer.parseInt(hit.arg());
+            case "mapmode" -> strategicMap = "strategic".equals(hit.arg());
             case "mkt" -> {
                 marketTab = Integer.parseInt(hit.arg());
                 marketPage = 0;

@@ -44,13 +44,44 @@ public final class Bridges {
     private static boolean ewFailed;
     private static boolean blastFailed;
     private static boolean curiosFailed;
+    private static boolean sbwAmmoFailed;
     private static Method curiosInv;
+    private static Method sbwAmmoValues;
+    private static Method sbwAmmoGet;
+    private static Method sbwAmmoSet;
+    private static Method sbwAmmoStack;
     private static Method getController;
     private static final List<Watch> WATCH = new ArrayList<>();
     private static final List<BlockPos> RECENT_EMP = new ArrayList<>();
     private static final List<Long> RECENT_EMP_TIME = new ArrayList<>();
 
     private Bridges() {}
+
+    public static List<ItemStack> drainSuperbWarfareAmmo(ServerPlayer player) {
+        List<ItemStack> dropped = new ArrayList<>();
+        if (player == null || sbwAmmoFailed || !ModList.get().isLoaded("superbwarfare")) return dropped;
+        try {
+            if (sbwAmmoValues == null) {
+                Class<?> ammo = Class.forName("com.atsuishio.superbwarfare.data.gun.Ammo");
+                sbwAmmoValues = ammo.getMethod("values");
+                sbwAmmoGet = ammo.getMethod("get", Player.class);
+                sbwAmmoSet = ammo.getMethod("set", Player.class, int.class);
+                sbwAmmoStack = ammo.getMethod("getItemStack", int.class);
+            }
+            Object[] types = (Object[]) sbwAmmoValues.invoke(null);
+            for (Object type : types) {
+                int count = ((Number) sbwAmmoGet.invoke(type, player)).intValue();
+                if (count <= 0) continue;
+                Object stack = sbwAmmoStack.invoke(type, count);
+                if (stack instanceof ItemStack item && !item.isEmpty()) dropped.add(item.copy());
+                sbwAmmoSet.invoke(type, player, 0);
+            }
+        } catch (ReflectiveOperationException error) {
+            sbwAmmoFailed = true;
+            BlackChannelMod.LOGGER.warn("Superb Warfare ammo bridge failed", error);
+        }
+        return dropped;
+    }
 
     public static void init(IEventBus bus) {
         ewSeen = ModList.get().isLoaded("sbw_ew_addon");

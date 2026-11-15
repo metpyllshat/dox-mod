@@ -183,14 +183,15 @@
 	rumors = false
 
 [match]
-	#Рабочая длина катки — полтора-два часа, по умолчанию 90 минут. Матч идёт matchDuration минут, потом finalDuration минут — кровати и маяки отключены, смерть перманентная. Победитель — команда с максимумом очков.
-	#Range: 5 ~ 180
-	matchDurationMinutes = 120
+	#Полная длительность матча вместе с финалом. По умолчанию 135 минут; допустимо 120–150.
+	#Range: 120 ~ 150
+	matchDurationMinutes = 135
 	#Отсутствие PvP в начале матча, в секундах: игроки не могут ранить друг друга, удар даже не проходит. Мобы, падение, огонь и лава бьют как обычно. Отсчёт от старта матча, 0 — PvP сразу.
 	#Range: 0 ~ 7200
 	pvpFreeSeconds = 90
-	#Range: 1 ~ 30
-	finalDurationMinutes = 10
+	#Последние минуты общей длительности: респаун отключён, смерть перманентная.
+	#Range: 5 ~ 30
+	finalDurationMinutes = 15
 	#Очки — это не цель катки, а только способ выбрать победителя, если после финала живы несколько отрядов. Цель — сломать все чужие маяки и выжить.
 	#Range: 0 ~ 100
 	scoreKill = 2
@@ -199,15 +200,43 @@
 	#Сломанный маяк стоит дорого: это и есть главная цель катки.
 	#Range: 0 ~ 100
 	scoreBeacon = 8
-	#Range: 1 ~ 30
-	reviveStandSeconds = 5
-	#Range: 40 ~ 1200
-	downedDurationTicks = 200
+	#Range: 3 ~ 60
+	reviveStandSeconds = 10
+	#Range: 200 ~ 1200
+	downedDurationTicks = 600
 	#Сколько секунд от старта маяк отряда нельзя сломать: он стоит в бункере под землёй, а это защита от раннего набега. 0 — без щита.
 	#Range: 0 ~ 7200
 	beaconShieldSeconds = 600
+	#Радиус предупреждения о противнике у маяка. 0 — выключить датчик.
+	#Range: 0 ~ 128
+	beaconAlertRadius = 20
+	#Минимальная пауза между повторными предупреждениями датчика маяка.
+	#Range: 3 ~ 300
+	beaconAlertCooldownSeconds = 20
+	#Базовое число сегментов прочности маяка первого уровня.
+	#Range: 1 ~ 20
+	beaconBaseIntegrity = 3
+	#Дополнительные сегменты прочности за каждый уровень после первого.
+	#Range: 0 ~ 10
+	beaconIntegrityPerTier = 1
+	#Сколько секунд после урона нельзя ремонтировать маяк.
+	#Range: 0 ~ 300
+	beaconRepairCooldownSeconds = 30
+	#Предмет и количество для ремонта одного сегмента.
+	beaconRepairItem = "minecraft:iron_ingot"
+	#Range: 1 ~ 64
+	beaconRepairItemCount = 8
+	#Атомарная стоимость уровней маяка. Формат item*count; уровни усиливают только сам маяк.
+	beaconTier2Cost = ["minecraft:iron_ingot*64", "minecraft:copper_ingot*32", "minecraft:redstone*16"]
+	beaconTier3Cost = ["minecraft:iron_block*32", "minecraft:diamond*8", "minecraft:obsidian*32"]
+	#Entity registry IDs ракет, которые снимают один сегмент маяка. Остальные взрывы ядро не повреждают.
+	beaconRocketEntities = ["superbwarfare:rpg_rocket_standard", "superbwarfare:rpg_rocket_tbg", "superbwarfare:javelin_missile", "superbwarfare:small_rocket", "superbwarfare:medium_rocket", "superbwarfare:wire_guide_missile", "superbwarfare:agm_65", "superbwarfare:kh_39"]
 	#Смерть забирает расходники: патроны, еду, аптечки, порох и блоки падают сумкой на месте падения, союзник может подобрать. Оружие, броня, терминалы, SIM и крипта остаются.
 	deathDropConsumables = true
+	#Дополнительные registry IDs предметов, которые считаются оружием/критическим оборудованием и не выпадают.
+	deathKeepItems = ["tacz:modern_kinetic_gun", "tacz:attachment", "blackchannel:burner_phone", "blackchannel:field_laptop", "blackchannel:defibrillator", "ballistix:rocketlauncher", "ballistix:radargun", "sbw_ew_addon:electromagnetic_gun"]
+	#Дополнительные item tags оружия/брони, которые не выпадают.
+	deathKeepTags = ["superbwarfare:gun", "superbwarfare:military_armor", "superbwarfare:military_armor_heavy"]
 	#Сколько процентов кошелька теряется при окончательной смерти (в спектатор). 0 — не терять.
 	#Range: 0 ~ 100
 	deathCryptoLossPercent = 25
@@ -291,9 +320,9 @@
 	#События вечера: раз в eventIntervalMinutes канал объявляет ЭМИ-шторм, тишину, аукцион или сводку. false — не проводить.
 	eventsEnabled = true
 	#Range: 1 ~ 180
-	eventFirstMinute = 20
+	eventFirstMinute = 15
 	#Range: 5 ~ 180
-	eventIntervalMinutes = 18
+	eventIntervalMinutes = 12
 	#Аукцион: раз в катку на рынок выставляется лот, который никто не видит до покупки. Торгуются вслепую.
 	auctionEnabled = true
 	#Узел: терминал в центре карты включается за nodeMinutesBeforeEnd минут до конца финала и даёт очки за удержание. 0 — не включать.

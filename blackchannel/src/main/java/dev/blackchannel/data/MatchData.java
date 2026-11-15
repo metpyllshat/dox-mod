@@ -18,6 +18,9 @@ import java.util.Set;
 import java.util.UUID;
 
 public class MatchData extends SavedData {
+    public int schemaVersion = 2;
+    /** 0 early, 1 mid, 2 late, 3 final. */
+    public int phase;
     public boolean active;
     public boolean centerSet;
     public int centerX;
@@ -45,6 +48,48 @@ public class MatchData extends SavedData {
     public int towerClockVersion;
     public final java.util.List<BlockPos> towers = new java.util.ArrayList<>();
     public final java.util.List<TowerInfo> towerInfos = new java.util.ArrayList<>();
+    public final java.util.List<PendingBase> pendingBases = new java.util.ArrayList<>();
+    public final java.util.List<SectorIntel> sectorIntel = new java.util.ArrayList<>();
+    public static final class SectorIntel {
+        public String crew = "", source = "";
+        public int col, row, players, beacons;
+        public long seenTick, expiresTick;
+
+        public CompoundTag save() {
+            CompoundTag tag = new CompoundTag();
+            tag.putString("crew", crew); tag.putString("source", source);
+            tag.putInt("col", col); tag.putInt("row", row);
+            tag.putInt("players", players); tag.putInt("beacons", beacons);
+            tag.putLong("seen", seenTick); tag.putLong("expires", expiresTick);
+            return tag;
+        }
+
+        public static SectorIntel load(CompoundTag tag) {
+            SectorIntel intel = new SectorIntel();
+            intel.crew = tag.getString("crew"); intel.source = tag.getString("source");
+            intel.col = tag.getInt("col"); intel.row = tag.getInt("row");
+            intel.players = tag.getInt("players"); intel.beacons = tag.getInt("beacons");
+            intel.seenTick = tag.getLong("seen"); intel.expiresTick = tag.getLong("expires");
+            return intel;
+        }
+    }
+    public static final class PendingBase {
+        public String crew = "";
+        public int x, z;
+        public int resolvedX, resolvedY, resolvedZ;
+        public boolean resolved;
+        public float yaw;
+        public final java.util.List<UUID> players = new java.util.ArrayList<>();
+
+        public PendingBase() {}
+        public PendingBase(String crew, int x, int z, float yaw, java.util.List<UUID> players) {
+            this.crew = crew == null ? "" : crew;
+            this.x = x;
+            this.z = z;
+            this.yaw = yaw;
+            if (players != null) this.players.addAll(players);
+        }
+    }
     public static final class TowerInfo {
         public BlockPos pos;
         public String owner = "";
@@ -60,6 +105,7 @@ public class MatchData extends SavedData {
     /** Процедурные точки интереса: АЗС, склад, шахта и котельная. */
     public boolean poisPlaced;
     public boolean poiCleanupPending;
+    public boolean cleanupPending;
     public int poiPlacementIndex;
     public int poiPlacementRetries;
     public final List<PoiInfo> pois = new ArrayList<>();
@@ -96,8 +142,38 @@ public class MatchData extends SavedData {
     // Team state
     public final Map<String, Integer> teamScores = new HashMap<>();
     public final Map<String, BlockPos> teamBeacons = new HashMap<>();
+    public final Map<String, BeaconState> beaconStates = new HashMap<>();
     public final Map<String, Integer> teamColorIdx = new HashMap<>();
     public final Set<String> eliminatedTeams = new HashSet<>();
+
+    public static final class BeaconState {
+        public int tier = 1;
+        public int integrity;
+        public int maxIntegrity;
+        public long lastDamageTick;
+        public boolean destroyed;
+
+        public CompoundTag save(String crew) {
+            CompoundTag tag = new CompoundTag();
+            tag.putString("crew", crew);
+            tag.putInt("tier", tier);
+            tag.putInt("hp", integrity);
+            tag.putInt("max", maxIntegrity);
+            tag.putLong("damage", lastDamageTick);
+            tag.putBoolean("destroyed", destroyed);
+            return tag;
+        }
+
+        public static BeaconState load(CompoundTag tag) {
+            BeaconState state = new BeaconState();
+            state.tier = Math.max(1, tag.getInt("tier"));
+            state.integrity = Math.max(0, tag.getInt("hp"));
+            state.maxIntegrity = Math.max(0, tag.getInt("max"));
+            state.lastDamageTick = tag.getLong("damage");
+            state.destroyed = tag.getBoolean("destroyed");
+            return state;
+        }
+    }
 
     // Контракты отрядов: живут одну катку, сбрасываются на старте
     public final List<Contract> contracts = new ArrayList<>();
@@ -142,6 +218,8 @@ public class MatchData extends SavedData {
 
     public static MatchData load(CompoundTag tag) {
         MatchData data = new MatchData();
+        data.schemaVersion = tag.contains("schemaVersion") ? tag.getInt("schemaVersion") : 1;
+        data.phase = tag.getInt("phase");
         data.active = tag.getBoolean("active");
         data.centerSet = tag.getBoolean("centerSet");
         data.centerX = tag.getInt("cx");
@@ -178,8 +256,33 @@ public class MatchData extends SavedData {
         }
         // миграция: если старые towers есть, а infos нет — создать
         if (data.towerInfos.isEmpty() && !data.towers.isEmpty()) { for (BlockPos pos : data.towers) data.towerInfos.add(new TowerInfo(pos)); }
+        ListTag pending = tag.getList("pendingBases", Tag.TAG_COMPOUND);
+        for (int i = 0; i < pending.size(); i++) {
+            CompoundTag row = pending.getCompound(i);
+            PendingBase base = new PendingBase();
+            base.crew = row.getString("crew");
+            base.x = row.getInt("x");
+            base.z = row.getInt("z");
+            base.yaw = row.getFloat("yaw");
+            base.resolved = row.getBoolean("resolved");
+            base.resolvedX = row.getInt("resolvedX");
+            base.resolvedY = row.getInt("resolvedY");
+            base.resolvedZ = row.getInt("resolvedZ");
+            ListTag players = row.getList("players", Tag.TAG_COMPOUND);
+            for (int j = 0; j < players.size(); j++) {
+                CompoundTag player = players.getCompound(j);
+                if (player.hasUUID("id")) base.players.add(player.getUUID("id"));
+            }
+            if (!base.crew.isEmpty()) data.pendingBases.add(base);
+        }
+        ListTag sectors = tag.getList("sectorIntel", Tag.TAG_COMPOUND);
+        for (int i = 0; i < sectors.size(); i++) {
+            SectorIntel intel = SectorIntel.load(sectors.getCompound(i));
+            if (!intel.crew.isEmpty()) data.sectorIntel.add(intel);
+        }
         data.poisPlaced = tag.getBoolean("poisPlaced");
         data.poiCleanupPending = tag.getBoolean("poiCleanupPending");
+        data.cleanupPending = tag.getBoolean("cleanupPending");
         data.poiPlacementIndex = tag.getInt("poiPlacementIndex");
         data.poiPlacementRetries = tag.getInt("poiPlacementRetries");
         ListTag poiList = tag.getList("pois", Tag.TAG_COMPOUND);
@@ -217,6 +320,12 @@ public class MatchData extends SavedData {
         }
         readScores(tag.getList("scores", Tag.TAG_COMPOUND), data.teamScores);
         readBeacons(tag.getList("beacons", Tag.TAG_COMPOUND), data.teamBeacons);
+        ListTag beaconStates = tag.getList("beaconStates", Tag.TAG_COMPOUND);
+        for (int i = 0; i < beaconStates.size(); i++) {
+            CompoundTag row = beaconStates.getCompound(i);
+            String crew = row.getString("crew");
+            if (!crew.isEmpty()) data.beaconStates.put(crew, BeaconState.load(row));
+        }
         readColorIdx(tag.getList("colors", Tag.TAG_COMPOUND), data.teamColorIdx);
         readBeds(tag.getList("beds", Tag.TAG_COMPOUND), data.bedPositions);
         readDowned(tag.getList("downed", Tag.TAG_COMPOUND), data.downedPlayers);
@@ -269,6 +378,8 @@ public class MatchData extends SavedData {
 
     @Override
     public CompoundTag save(CompoundTag tag) {
+        tag.putInt("schemaVersion", 2);
+        tag.putInt("phase", phase);
         tag.putBoolean("active", active);
         tag.putBoolean("centerSet", centerSet);
         tag.putInt("cx", centerX);
@@ -308,8 +419,33 @@ public class MatchData extends SavedData {
             tInfos.add(c);
         }
         tag.put("towerInfos", tInfos);
+        ListTag pending = new ListTag();
+        for (PendingBase base : pendingBases) {
+            CompoundTag row = new CompoundTag();
+            row.putString("crew", base.crew);
+            row.putInt("x", base.x);
+            row.putInt("z", base.z);
+            row.putFloat("yaw", base.yaw);
+            row.putBoolean("resolved", base.resolved);
+            row.putInt("resolvedX", base.resolvedX);
+            row.putInt("resolvedY", base.resolvedY);
+            row.putInt("resolvedZ", base.resolvedZ);
+            ListTag players = new ListTag();
+            for (UUID id : base.players) {
+                CompoundTag player = new CompoundTag();
+                player.putUUID("id", id);
+                players.add(player);
+            }
+            row.put("players", players);
+            pending.add(row);
+        }
+        tag.put("pendingBases", pending);
+        ListTag sectors = new ListTag();
+        for (SectorIntel intel : sectorIntel) sectors.add(intel.save());
+        tag.put("sectorIntel", sectors);
         tag.putBoolean("poisPlaced", poisPlaced);
         tag.putBoolean("poiCleanupPending", poiCleanupPending);
+        tag.putBoolean("cleanupPending", cleanupPending);
         tag.putInt("poiPlacementIndex", poiPlacementIndex);
         tag.putInt("poiPlacementRetries", poiPlacementRetries);
         ListTag poiList = new ListTag();
@@ -356,6 +492,9 @@ public class MatchData extends SavedData {
         tag.put("kits", kits);
         tag.put("scores", writeScores(teamScores));
         tag.put("beacons", writeBeacons(teamBeacons));
+        ListTag beaconStates = new ListTag();
+        for (var entry : this.beaconStates.entrySet()) beaconStates.add(entry.getValue().save(entry.getKey()));
+        tag.put("beaconStates", beaconStates);
         tag.put("colors", writeColorIdx(teamColorIdx));
         tag.put("beds", writeBeds(bedPositions));
         tag.put("downed", writeDowned(downedPlayers));
@@ -466,6 +605,7 @@ public class MatchData extends SavedData {
     public void addScore(String crew, int delta) {
         if (crew == null || crew.isEmpty()) return;
         teamScores.merge(crew, delta, Integer::sum);
+        setDirty();
     }
 
     public boolean setBed(UUID player, BlockPos pos) {
@@ -485,10 +625,15 @@ public class MatchData extends SavedData {
     public void setBeacon(String crew, BlockPos pos) {
         if (pos == null) teamBeacons.remove(crew);
         else teamBeacons.put(crew, pos.immutable());
+        setDirty();
     }
 
     public BlockPos getBeacon(String crew) {
         return teamBeacons.get(crew);
+    }
+
+    public BeaconState beaconState(String crew) {
+        return beaconStates.computeIfAbsent(crew == null ? "" : crew, key -> new BeaconState());
     }
 
     public void down(UUID player, DownedState state) {
@@ -598,6 +743,10 @@ public class MatchData extends SavedData {
             s.killerHandle = c.getString("kh");
             s.killerCrew = c.getString("kc");
             s.pos = new BlockPos(c.getInt("x"), c.getInt("y"), c.getInt("z"));
+            s.x = c.contains("px") ? c.getDouble("px") : s.pos.getX() + 0.5D;
+            s.y = c.contains("py") ? c.getDouble("py") : s.pos.getY();
+            s.z = c.contains("pz") ? c.getDouble("pz") : s.pos.getZ() + 0.5D;
+            s.yaw = c.getFloat("yaw");
             s.dim = c.getString("d");
             s.respawnKind = c.getString("rk");
             if (c.contains("rx")) s.respawnPos = new BlockPos(c.getInt("rx"), c.getInt("ry"), c.getInt("rz"));
@@ -617,6 +766,10 @@ public class MatchData extends SavedData {
             c.putInt("x", s.pos.getX());
             c.putInt("y", s.pos.getY());
             c.putInt("z", s.pos.getZ());
+            c.putDouble("px", s.x);
+            c.putDouble("py", s.y);
+            c.putDouble("pz", s.z);
+            c.putFloat("yaw", s.yaw);
             c.putString("d", s.dim == null ? "" : s.dim);
             c.putString("rk", s.respawnKind == null ? "" : s.respawnKind);
             if (s.respawnPos != null) {
@@ -722,6 +875,8 @@ public class MatchData extends SavedData {
         public String killerHandle = "";
         public String killerCrew = "";
         public BlockPos pos;
+        public double x, y, z;
+        public float yaw;
         public String dim = "";
         /** Куда игрок вернётся после ранения: кровать или маяк. */
         public BlockPos respawnPos;

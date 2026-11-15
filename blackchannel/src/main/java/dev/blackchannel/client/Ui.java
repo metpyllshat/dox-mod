@@ -363,6 +363,8 @@ public final class Ui {
 
     public static int blipColor(String kind) {
         if (kind == null) return RED;
+        if ("ownbeacon".equals(kind)) return GREEN;
+        if ("enemybeacon".equals(kind)) return RED;
         if (kind.startsWith("own")) return EDGE;
         return switch (kind) {
             case "friend", "beacon", "bed", "radio" -> GREEN;

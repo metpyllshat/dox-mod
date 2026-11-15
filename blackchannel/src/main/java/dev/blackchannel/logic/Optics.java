@@ -185,7 +185,7 @@ public final class Optics {
             profile.peek.add(tag);
         }
         if (target.ids) Ops.alert(online, player, "blackchannel.chat.ids_trace");
-        Ops.result(player, profile, "blackchannel.result.peek_ok", target.handle, String.valueOf(hiddenCount), String.valueOf(dist));
+        Ops.result(player, profile, "blackchannel.result.peek_ok", NetData.playerName(target), String.valueOf(hiddenCount), String.valueOf(dist));
         ModNetwork.syncFull(player);
     }
 

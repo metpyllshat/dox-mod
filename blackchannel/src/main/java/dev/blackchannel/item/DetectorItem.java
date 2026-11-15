@@ -3,6 +3,7 @@ package dev.blackchannel.item;
 import dev.blackchannel.Config;
 import dev.blackchannel.data.MatchData;
 import dev.blackchannel.logic.Msg;
+import dev.blackchannel.logic.Str;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -49,7 +50,7 @@ public class DetectorItem extends Item {
         }
         if (player.getCooldowns().isOnCooldown(this)) return InteractionResultHolder.pass(stack);
         MatchData match = MatchData.get(sp.getServer());
-        if (!match.active) {
+        if (!match.active || !Str.dim(level).equals(match.dim)) {
             sp.displayClientMessage(Msg.paint(Component.translatable("blackchannel.detector.off")), true);
             return InteractionResultHolder.fail(stack);
         }
@@ -63,7 +64,7 @@ public class DetectorItem extends Item {
         double bestD2 = Double.MAX_VALUE;
         for (BlockPos pos : match.cacheChests) {
             if (pos == null || !sl.hasChunkAt(pos)) continue;
-            if (!(sl.getBlockEntity(pos) instanceof ChestBlockEntity)) continue;
+            if (!(sl.getBlockEntity(pos) instanceof ChestBlockEntity chest) || chest.isEmpty()) continue;
             double d2 = pos.distSqr(origin);
             if (d2 <= r2 && d2 < bestD2) {
                 bestD2 = d2;

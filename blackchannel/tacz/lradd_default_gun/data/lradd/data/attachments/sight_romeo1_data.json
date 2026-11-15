@@ -1,0 +1,12 @@
+{
+  "weight": 0.4,
+  "damage": {
+    "percent": 0.05
+  },
+  "armor_ignore": {
+    "addend": 0.01
+  },
+  "head_shot": {
+    "percent": 0.04
+  }
+}

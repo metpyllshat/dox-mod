@@ -49,6 +49,15 @@ public class DeviceItem extends Item {
             return InteractionResultHolder.sidedSuccess(stack, level.isClientSide);
         }
         if (!level.isClientSide && player instanceof ServerPlayer sp) {
+            NetData.Profile profile = NetData.get(sp).profile(sp.getUUID());
+            if (dev.blackchannel.logic.SignalEnv.emp(profile, sp.getServer())) {
+                sp.displayClientMessage(Msg.paint(Component.translatable("blackchannel.chat.emp")), true);
+                return InteractionResultHolder.fail(stack);
+            }
+            if (dev.blackchannel.logic.Devices.battery(stack) <= 0) {
+                sp.displayClientMessage(Msg.paint(Component.translatable("blackchannel.result.no_battery")), true);
+                return InteractionResultHolder.fail(stack);
+            }
             if (kind == Kind.PHONE) {
                 sp.openMenu(new SimpleMenuProvider((id, inv, p) -> new Menus.PhoneMenu(id, inv), Component.translatable("screen.blackchannel.phone")));
             } else {

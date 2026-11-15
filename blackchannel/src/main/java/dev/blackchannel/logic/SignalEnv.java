@@ -46,13 +46,14 @@ public final class SignalEnv {
     }
 
     public static final class Blip {
-        public final int dx, dz, dist;
+        public final int dx, dz, dist, range;
         public final String kind, label;
 
-        public Blip(int dx, int dz, int dist, String kind, String label) {
+        public Blip(int dx, int dz, int dist, int range, String kind, String label) {
             this.dx = dx;
             this.dz = dz;
             this.dist = dist;
+            this.range = range;
             this.kind = kind;
             this.label = label;
         }
@@ -127,7 +128,8 @@ public final class SignalEnv {
     }
 
     public static boolean transmitting(ServerPlayer player, NetData.Profile profile) {
-        if (profile.airplane || emp(profile, player.getServer())) return false;
+        if (player.isSpectator() || MatchData.get(player.getServer()).permanentDead.contains(player.getUUID())) return false;
+        if (profile.airplane || emp(profile, player.getServer()) || Ops.silent(player)) return false;
         if (!Devices.hasDevice(player) || Devices.battery(player) <= 0) return false;
         ServerLevel level = player.serverLevel();
         BlockPos pos = player.blockPosition();
@@ -137,7 +139,9 @@ public final class SignalEnv {
 
     public static Link link(ServerPlayer player, NetData.Profile profile) {
         Link link = new Link();
-        if (profile.airplane || emp(profile, player.getServer()) || !Devices.hasDevice(player) || Devices.battery(player) <= 0) {
+        MatchData match = MatchData.get(player.getServer());
+        if (player.isSpectator() || match.permanentDead.contains(player.getUUID()) || Ops.silent(player)
+                || profile.airplane || emp(profile, player.getServer()) || !Devices.hasDevice(player) || Devices.battery(player) <= 0) {
             return link;
         }
         ServerLevel level = player.serverLevel();
@@ -194,10 +198,10 @@ public final class SignalEnv {
     }
 
     public static int radarRange(ServerPlayer player, NetData.Profile profile) {
-        if (Devices.battery(player) <= 0) return 0;
+        if (!radarOperational(player, profile)) return 0;
         int range = 0;
-        if (Devices.has(player, dev.blackchannel.registry.ModContent.PHONE.get())) range = Config.RADAR_PHONE.get();
-        if (Devices.has(player, dev.blackchannel.registry.ModContent.LAPTOP.get())) range = Math.max(range, Config.RADAR_LAPTOP.get());
+        if (Devices.battery(player, dev.blackchannel.registry.ModContent.PHONE.get()) > 0) range = Config.RADAR_PHONE.get();
+        if (Devices.battery(player, dev.blackchannel.registry.ModContent.LAPTOP.get()) > 0) range = Math.max(range, Config.RADAR_LAPTOP.get());
         if (dishNear(player, profile, 128)) range += Config.DISH_RADAR_BONUS.get();
         if (range > 0 && towerNear(player, profile, Config.TOWER_LINK_RADIUS.get())) range += Config.TOWER_RADAR_BONUS.get();
         return range;
@@ -220,7 +224,7 @@ public final class SignalEnv {
 
     public static int structureRange(ServerPlayer player, NetData.Profile profile) {
         if (radarRange(player, profile) <= 0) return 0;
-        int range = Devices.has(player, dev.blackchannel.registry.ModContent.LAPTOP.get())
+        int range = Devices.battery(player, dev.blackchannel.registry.ModContent.LAPTOP.get()) > 0
                 ? Config.STRUCTURE_RADAR.get() : Config.STRUCTURE_PHONE.get();
         if (dishNear(player, profile, 128)) range += Config.DISH_RADAR_BONUS.get();
         return range;
@@ -228,6 +232,17 @@ public final class SignalEnv {
 
     public static boolean silenced(ServerLevel level, BlockPos pos) {
         return jammed(level, pos) || faraday(level, pos);
+    }
+
+    public static boolean radarOperational(ServerPlayer player, NetData.Profile profile) {
+        if (player == null || profile == null || player.isSpectator()) return false;
+        MatchData match = MatchData.get(player.getServer());
+        if (match.permanentDead.contains(player.getUUID())) return false;
+        if (profile.airplane || emp(profile, player.getServer()) || Ops.silent(player)) return false;
+        if (Devices.battery(player, dev.blackchannel.registry.ModContent.PHONE.get()) <= 0
+                && Devices.battery(player, dev.blackchannel.registry.ModContent.LAPTOP.get()) <= 0) return false;
+        BlockPos pos = player.blockPosition();
+        return !deepCave(player.serverLevel(), pos) && !jammed(player.serverLevel(), pos) && !faraday(player.serverLevel(), pos);
     }
 
     public static boolean localSilenced(ServerLevel level, BlockPos pos) {
@@ -246,7 +261,8 @@ public final class SignalEnv {
     }
 
     public static int signalBars(ServerPlayer player, NetData.Profile profile) {
-        if (!Devices.hasDevice(player) || Devices.battery(player) <= 0 || profile.airplane || emp(profile, player.getServer())) return 0;
+        if (player.isSpectator() || Ops.silent(player) || !Devices.hasDevice(player) || Devices.battery(player) <= 0
+                || profile.airplane || emp(profile, player.getServer())) return 0;
         if (jammed(player.serverLevel(), player.blockPosition()) || faraday(player.serverLevel(), player.blockPosition())) return 1;
         Link link = link(player, profile);
         if (link.mode == Link.Mode.NONE) return transmitting(player, profile) ? 2 : 1;
@@ -327,9 +343,8 @@ public final class SignalEnv {
     public static List<Blip> blips(ServerPlayer viewer, NetData.Profile self) {
         List<Blip> out = new ArrayList<>();
         int range = radarRange(viewer, self);
-        if (range <= 0 || self.airplane || emp(self, viewer.getServer())) return out;
+        if (range <= 0) return out;
         ServerLevel level = viewer.serverLevel();
-        if (jammed(level, viewer.blockPosition()) || faraday(level, viewer.blockPosition())) return out;
         // Игроков ловит только тот, у кого есть сеть: стойка-аплинк, тарелка или спутник.
         // Телефон сам по себе — приёмник без канала, он видит лишь чужие узлы.
         boolean linked = link(viewer, self).mode != Link.Mode.NONE;
@@ -339,7 +354,9 @@ public final class SignalEnv {
         }
         long r2 = (long) range * range;
         MinecraftServer server = viewer.getServer();
-        for (ServerPlayer other : level.players()) {
+        List<ServerPlayer> players = new ArrayList<>(level.players());
+        players.sort(java.util.Comparator.comparingDouble(viewer::distanceToSqr));
+        for (ServerPlayer other : players) {
             if (other == viewer) continue;
             NetData.Profile op = NetData.get(server).profile(other.getUUID());
             if (!transmitting(other, op)) continue;
@@ -347,26 +364,27 @@ public final class SignalEnv {
             if (d2 > r2) continue;
             int dx = (int) (other.getX() - viewer.getX());
             int dz = (int) (other.getZ() - viewer.getZ());
-            if (op.vpn > 0 && !self.deanons.containsKey(op.handle)) {
+            String kind = !self.crew.isEmpty() && self.crew.equals(op.crew) ? "friend" : "player";
+            if (op.vpn > 0 && "player".equals(kind)) {
                 int seed = (int) (Ops.now(server) / 40L) ^ op.id.hashCode();
                 net.minecraft.util.RandomSource random = net.minecraft.util.RandomSource.create(seed);
                 int noise = 18 * op.vpn;
                 dx += random.nextInt(noise * 2 + 1) - noise;
                 dz += random.nextInt(noise * 2 + 1) - noise;
             }
-            String kind = !self.crew.isEmpty() && self.crew.equals(op.crew) ? "friend" : "player";
-            String label = "?";
-            if (self.deanons.containsKey(op.handle)) label = self.deanons.get(op.handle);
-            else if (op.vpn <= 0 || "friend".equals(kind)) label = op.handle;
-            out.add(new Blip(dx, dz, (int) Math.sqrt(d2), kind, label));
+            String label = NetData.playerName(op);
+            int shownDist = (int) Math.sqrt((long) dx * dx + (long) dz * dz);
+            out.add(new Blip(dx, dz, shownDist, range, kind, label));
             if (out.size() >= 24) break;
         }
         if (Config.HOOK_DRONE.get()) {
-            for (net.minecraft.world.entity.Entity entity : level.getEntities(viewer, viewer.getBoundingBox().inflate(range),
-                    e -> e.getClass().getName().contains("DroneEntity"))) {
+            List<net.minecraft.world.entity.Entity> drones = level.getEntities(viewer, viewer.getBoundingBox().inflate(range),
+                    e -> e.getClass().getName().contains("DroneEntity") && viewer.distanceToSqr(e) <= r2);
+            drones.sort(java.util.Comparator.comparingDouble(viewer::distanceToSqr));
+            for (net.minecraft.world.entity.Entity entity : drones) {
                 int dx = (int) (entity.getX() - viewer.getX());
                 int dz = (int) (entity.getZ() - viewer.getZ());
-                out.add(new Blip(dx, dz, (int) Math.sqrt(viewer.distanceToSqr(entity)), "drone", "uav"));
+                out.add(new Blip(dx, dz, (int) Math.sqrt(viewer.distanceToSqr(entity)), range, "drone", "uav"));
                 if (out.size() >= 32) break;
             }
         }
@@ -377,15 +395,13 @@ public final class SignalEnv {
             int dist = (int) Math.sqrt(be.getBlockPos().distSqr(viewer.blockPosition()));
             if (dist > range) return;
             if (be.kind() == NodeBlock.Kind.BEACON) {
-                boolean own = friendly(self, be.owner, server);
-                boolean crew = be.code != null && !be.code.isEmpty() && be.code.equals(self.crew);
-                if (own || crew) out.add(new Blip(dx, dz, dist, "beacon", own ? "beacon" : be.code));
+                return; // MatchData is the authoritative source for objective beacons.
             } else if (be.kind() == NodeBlock.Kind.DECOY) {
                 boolean own = be.owner != null && be.owner.equals(self.id);
                 boolean revealed = self.ids && dist <= 24;
                 String kind = own || revealed ? "decoy" : "player";
-                String label = own || revealed ? "decoy" : (be.fakeHandle == null || be.fakeHandle.isEmpty() ? "?" : be.fakeHandle);
-                out.add(new Blip(dx, dz, dist, kind, label));
+                String label = own || revealed ? "decoy" : "?";
+                out.add(new Blip(dx, dz, dist, range, kind, label));
             }
         });
         addStructures(out, viewer, self, server, level);
@@ -409,12 +425,12 @@ public final class SignalEnv {
                     if (silenced(level, be.getBlockPos())) return;
                     if (!own && !linked) return;
                     String kind = be.kind() == NodeBlock.Kind.RACK ? "rack" : "dish";
-                    out.add(new Blip(dx, dz, dist, own ? "own" + kind : kind, own ? "own" : "?"));
+                    out.add(new Blip(dx, dz, dist, range, own ? "own" + kind : kind, own ? "own" : "?"));
                 }
-                case JAMMER -> out.add(new Blip(dx, dz, dist, "jammer", own ? "own" : "?"));
+                case JAMMER -> out.add(new Blip(dx, dz, dist, range, "jammer", own ? "own" : "?"));
                 case FARADAY -> {
                     if (!own) return;
-                    out.add(new Blip(dx, dz, dist, "cage", "own"));
+                    out.add(new Blip(dx, dz, dist, range, "cage", "own"));
                 }
                 default -> { }
             }
@@ -431,7 +447,7 @@ public final class SignalEnv {
             if (!"jammer".equals(station.kind()) && silenced(level, pos)) continue;
             if (!linked && ("rack".equals(station.kind()) || "dish".equals(station.kind()))) continue;
             if ("cage".equals(station.kind())) continue;
-            out.add(new Blip((int) dx, (int) dz, dist, station.kind(), station.label()));
+            out.add(new Blip((int) dx, (int) dz, dist, range, station.kind(), station.label()));
         }
     }
 

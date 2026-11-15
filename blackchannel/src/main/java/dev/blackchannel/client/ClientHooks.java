@@ -36,6 +36,7 @@ public final class ClientHooks {
         MinecraftForge.EVENT_BUS.addListener(ClientHooks::hud);
         MinecraftForge.EVENT_BUS.addListener(ClientHooks::screen);
         MinecraftForge.EVENT_BUS.addListener(ClientHooks::menu);
+        MinecraftForge.EVENT_BUS.addListener(ClientHooks::logout);
         MinecraftForge.EVENT_BUS.addListener(TowerCam::tick);
         MinecraftForge.EVENT_BUS.addListener(TowerCam::input);
         MinecraftForge.EVENT_BUS.addListener(TowerCam::screen);
@@ -76,7 +77,7 @@ public final class ClientHooks {
         int h = mc.getWindow().getGuiScaledHeight();
         glitch++;
         if (ClientState.strikeT > 0) {
-            String text = Component.translatable("blackchannel.hud.strike", ClientState.strikeT / 20, ClientState.strikeX, ClientState.strikeZ).getString();
+            String text = Component.translatable("blackchannel.hud.strike", ClientState.strikeT / 20).getString();
             int tw = mc.font.width(text);
             g.fill(w / 2 - tw / 2 - 6, 4, w / 2 + tw / 2 + 6, 16, 0xC0401018);
             g.drawString(mc.font, text, w / 2 - tw / 2, 6, Ui.RED, false);
@@ -99,9 +100,13 @@ public final class ClientHooks {
             g.fill(cx, cy - 28, cx + 1, cy + 28, 0xFF2A2416);
             g.fill(cx - 28, cy, cx + 28, cy + 1, 0xFF2A2416);
             for (ClientState.Blip blip : ClientState.blips) {
-                Ui.blip(g, cx, cy, 26, ClientState.radarR, blip.dx(), blip.dz(), Ui.blipColor(blip.kind()));
+                Ui.blip(g, cx, cy, 26, blip.range(), blip.dx(), blip.dz(), Ui.blipColor(blip.kind()));
             }
             if (mc.player != null) Ui.selfArrow(g, cx, cy, mc.player.getYRot());
         }
+    }
+
+    private static void logout(net.minecraftforge.client.event.ClientPlayerNetworkEvent.LoggingOut event) {
+        ClientState.reset();
     }
 }

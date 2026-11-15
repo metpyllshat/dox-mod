@@ -1,7 +1,9 @@
 package dev.blackchannel.block;
 
 import dev.blackchannel.data.NetData;
+import dev.blackchannel.data.MatchData;
 import dev.blackchannel.logic.Msg;
+import dev.blackchannel.logic.Minigame;
 import dev.blackchannel.logic.Ops;
 import dev.blackchannel.registry.ModContent;
 import net.minecraft.core.BlockPos;
@@ -76,7 +78,7 @@ public class NodeBlock extends BaseEntityBlock {
                 NetData.Profile profile = NetData.get(sp).profile(sp.getUUID());
                 be.code = profile.crew;
                 if (kind == Kind.DECOY) {
-                    be.fakeHandle = NetData.get(sp).uniqueHandle(sp.getRandom());
+                    be.fakeHandle = "";
                     be.decoyExpire = level.getGameTime() + 20L * 60 * 8;
                 }
             }
@@ -89,6 +91,7 @@ public class NodeBlock extends BaseEntityBlock {
         if (level.isClientSide) return InteractionResult.SUCCESS;
         if (!(player instanceof ServerPlayer sp)) return InteractionResult.PASS;
         if (!(level.getBlockEntity(pos) instanceof NodeBlockEntity be)) return InteractionResult.PASS;
+        if (kind == Kind.BEACON && Minigame.useBeacon(sp, pos)) return InteractionResult.CONSUME;
         ItemStack held = player.getItemInHand(hand);
         if (be.tryFuel(player, held)) {
             sp.displayClientMessage(Msg.paint(Component.translatable("blackchannel.result.fuel", be.charge)), true);
@@ -109,6 +112,20 @@ public class NodeBlock extends BaseEntityBlock {
         }
         if (kind == Kind.BEACON) {
             NetData.Profile profile = NetData.get(sp).profile(sp.getUUID());
+            MatchData match = MatchData.get(sp.getServer());
+            String registered = "";
+            for (var entry : match.teamBeacons.entrySet()) {
+                if (entry.getValue().equals(pos)) {
+                    registered = entry.getKey();
+                    break;
+                }
+            }
+            String playerCrew = match.playerCrew.getOrDefault(sp.getUUID(), "");
+            if (match.active && !registered.isEmpty() && !registered.equals(playerCrew)) {
+                sp.displayClientMessage(Msg.paint(Component.translatable("blackchannel.result.beacon_not_owner")), true);
+                return InteractionResult.CONSUME;
+            }
+            if (!registered.isEmpty()) profile.crew = registered;
             be.code = profile.crew;
             be.owner = sp.getUUID();
             be.setChanged();
@@ -116,12 +133,12 @@ public class NodeBlock extends BaseEntityBlock {
             return InteractionResult.CONSUME;
         }
         if (kind == Kind.DECOY) {
-            be.fakeHandle = NetData.get(sp).uniqueHandle(sp.getRandom());
+            be.fakeHandle = "";
             be.decoyExpire = level.getGameTime() + 20L * 60 * 8;
             be.owner = sp.getUUID();
             if (be.charge < 80) be.charge = 80;
             be.setChanged();
-            sp.displayClientMessage(Msg.paint(Component.translatable("blackchannel.result.decoy_set", be.fakeHandle)), true);
+            sp.displayClientMessage(Msg.paint(Component.translatable("blackchannel.result.decoy_set")), true);
             return InteractionResult.CONSUME;
         }
         sp.displayClientMessage(Msg.paint(Component.translatable(be.powered() ? "blackchannel.result.node_on" : "blackchannel.result.node_off", be.charge)), true);

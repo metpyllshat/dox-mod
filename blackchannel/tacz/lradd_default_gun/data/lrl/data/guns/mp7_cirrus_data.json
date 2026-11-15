@@ -1,0 +1,141 @@
+{
+  "weight": 2.0,
+  "movement_speed": {
+    "base": 0.0,
+    "aim": -0.05,
+    "reload": -0.1
+  },
+  "ammo": "tacz:46x30",
+  "rpm": 900,
+  "bullet": {
+    "life": 0.35,
+    "bullet_amount": 1,
+    "damage": 4.75,
+    "tracer_count_interval": 0,
+    "extra_damage": {
+      "armor_ignore": 0.18,
+      "head_shot_multiplier": 1.75,
+      "damage_adjust": [
+        {
+          "distance": 15,
+          "damage": 4.75
+        },
+        {
+          "distance": 30,
+          "damage": 4.259
+        },
+        {
+          "distance": 45,
+          "damage": 3.603
+        },
+        {
+          "distance": "infinite",
+          "damage": 3.112
+        }
+      ]
+    },
+    "speed": 180,
+    "gravity": 0.15,
+    "knockback": 0,
+    "friction": 0.025,
+    "ignite": false,
+    "pierce": 1
+  },
+  "ammo_amount": 30,
+  "extended_mag_ammo_amount": [
+    45,
+    50,
+    60
+  ],
+  "bolt": "closed_bolt",
+  "reload": {
+    "type": "magazine",
+    "feed": {
+      "empty": 1.83,
+      "tactical": 1.23
+    },
+    "cooldown": {
+      "empty": 2.4,
+      "tactical": 1.87
+    }
+  },
+  "draw_time": 0.6,
+  "put_away_time": 0.43,
+  "aim_time": 0.15,
+  "sprint_time": 0.1,
+  "fire_mode": [
+    "auto"
+  ],
+  "allow_attachment_types": [
+    "scope",
+    "muzzle",
+    "laser",
+    "extended_mag"
+  ],
+  "recoil": {
+    "pitch": [
+      {
+        "time": 0,
+        "value": [
+          0.35,
+          0.35
+        ]
+      },
+      {
+        "time": 0.3,
+        "value": [
+          0.35,
+          0.35
+        ]
+      },
+      {
+        "time": 0.55,
+        "value": [
+          -0.15,
+          -0.15
+        ]
+      },
+      {
+        "time": 0.7,
+        "value": [
+          0,
+          0
+        ]
+      }
+    ],
+    "yaw": [
+      {
+        "time": 0,
+        "value": [
+          -0.15,
+          0.15
+        ]
+      },
+      {
+        "time": 0.3,
+        "value": [
+          -0.15,
+          0.15
+        ]
+      },
+      {
+        "time": 0.55,
+        "value": [
+          0,
+          0
+        ]
+      }
+    ]
+  },
+  "inaccuracy": {
+    "stand": 0.35,
+    "move": 0.65,
+    "sneak": 0.25,
+    "lie": 0.25,
+    "aim": 0.1
+  },
+  "melee": {
+    "distance": 1,
+    "cooldown": 0.6
+  }
+}

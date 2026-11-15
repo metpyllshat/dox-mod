@@ -175,9 +175,9 @@ public class LaptopScreen extends AbstractContainerScreen<Menus.LaptopMenu> {
         int qshown=0;
         for (ClientState.IntelRow row : ClientState.intel) {
             if (qy > y + 150 || qshown>=4) break;
-            String label = "#" + row.id + " " + row.handle + " ±" + row.err;
+            String label = "#" + row.id + " " + row.handle + " · " + row.sector + " ±" + row.err;
             Ui.row(g, this.font, sx, qy, sw, 10, label, row.stale ? "?" : null, row.id == selected, row.stale ? Ui.MUTED : Ui.GREEN);
-            hits.add(new Ui.Hit(sx, qy, sw, 10, "pick", String.valueOf(row.id), row.handle + " " + row.x + " " + row.z));
+            hits.add(new Ui.Hit(sx, qy, sw, 10, "pick", String.valueOf(row.id), row.handle + " · " + row.sector));
             qy += 11; qshown++;
         }
 
@@ -192,24 +192,10 @@ public class LaptopScreen extends AbstractContainerScreen<Menus.LaptopMenu> {
         g.fill(x, y + h / 2, x + w, y + h / 2 + 1, 0xFF222222);
         List<ClientState.BeamRow> diagram = diagramBeams();
 
-        int minX = Integer.MAX_VALUE;
-        int maxX = Integer.MIN_VALUE;
-        int minZ = Integer.MAX_VALUE;
-        int maxZ = Integer.MIN_VALUE;
-        for (ClientState.BeamRow beam : diagram) {
-            minX = Math.min(minX, beam.ox);
-            maxX = Math.max(maxX, beam.ox);
-            minZ = Math.min(minZ, beam.oz);
-            maxZ = Math.max(maxZ, beam.oz);
-        }
-        if (minX != Integer.MAX_VALUE) {
-            double centerX = (minX + (double) maxX) / 2.0;
-            double centerZ = (minZ + (double) maxZ) / 2.0;
-            double scale = Math.min((w - 20.0) / Math.max(1, maxX - minX),
-                    (h - 16.0) / Math.max(1, maxZ - minZ));
+        if (!diagram.isEmpty()) {
             for (ClientState.BeamRow beam : diagram) {
-                int ox = x + w / 2 + (int) Math.round((beam.ox - centerX) * scale);
-                int oz = y + h / 2 + (int) Math.round((beam.oz - centerZ) * scale);
+                int ox = x + w / 2;
+                int oz = y + h / 2;
                 int[] left = rayEnd(ox, oz, beam.angle - beam.alpha, x + 2, y + 2, x + w - 3, y + h - 3);
                 int[] right = rayEnd(ox, oz, beam.angle + beam.alpha, x + 2, y + 2, x + w - 3, y + h - 3);
                 int coneColor = "tower".equalsIgnoreCase(beam.source) ? 0x667FE08A : 0x66E0A72E;
@@ -298,9 +284,9 @@ public class LaptopScreen extends AbstractContainerScreen<Menus.LaptopMenu> {
         int shown = 0;
         for (ClientState.IntelRow row : ClientState.intel) {
             if (iy > y + 102 || shown >= 3) break;
-            String label = "#" + row.id + " " + row.handle + " \u00B1" + row.err;
+            String label = "#" + row.id + " " + row.handle + " · " + row.sector + " \u00B1" + row.err;
             Ui.row(g, this.font, x + 8, iy, WIDTH - 16, 10, label, null, row.id == selected, row.stale ? Ui.MUTED : Ui.GREEN);
-            hits.add(new Ui.Hit(x + 8, iy, WIDTH - 16, 10, "pick", String.valueOf(row.id), row.handle + " " + row.x + " " + row.z));
+            hits.add(new Ui.Hit(x + 8, iy, WIDTH - 16, 10, "pick", String.valueOf(row.id), row.handle + " · " + row.sector));
             iy += 11;
             shown++;
         }

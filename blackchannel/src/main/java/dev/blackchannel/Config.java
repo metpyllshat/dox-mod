@@ -102,6 +102,16 @@ public final class Config {
     public static final ForgeConfigSpec.IntValue CONTRACT_MINUTES;
     public static final ForgeConfigSpec.IntValue CONTRACT_REFRESH_MINUTES;
     public static final ForgeConfigSpec.IntValue BEACON_SHIELD_SECONDS;
+    public static final ForgeConfigSpec.IntValue BEACON_ALERT_RADIUS;
+    public static final ForgeConfigSpec.IntValue BEACON_ALERT_COOLDOWN_SECONDS;
+    public static final ForgeConfigSpec.IntValue BEACON_BASE_INTEGRITY;
+    public static final ForgeConfigSpec.IntValue BEACON_INTEGRITY_PER_TIER;
+    public static final ForgeConfigSpec.IntValue BEACON_REPAIR_COOLDOWN_SECONDS;
+    public static final ForgeConfigSpec.IntValue BEACON_REPAIR_ITEM_COUNT;
+    public static final ForgeConfigSpec.ConfigValue<String> BEACON_REPAIR_ITEM;
+    public static final ForgeConfigSpec.ConfigValue<List<? extends String>> BEACON_TIER2_COST;
+    public static final ForgeConfigSpec.ConfigValue<List<? extends String>> BEACON_TIER3_COST;
+    public static final ForgeConfigSpec.ConfigValue<List<? extends String>> BEACON_ROCKET_ENTITIES;
     public static final ForgeConfigSpec.BooleanValue TRACE_SCALE_MAP;
     public static final ForgeConfigSpec.IntValue TRACE_MAP_REF;
     public static final ForgeConfigSpec.BooleanValue TRACE_AVERAGE;
@@ -137,6 +147,8 @@ public final class Config {
     public static final ForgeConfigSpec.IntValue EVENT_INTERVAL_MINUTES;
     public static final ForgeConfigSpec.BooleanValue AUCTION_ENABLED;
     public static final ForgeConfigSpec.BooleanValue DEATH_DROP_CONSUMABLES;
+    public static final ForgeConfigSpec.ConfigValue<List<? extends String>> DEATH_KEEP_ITEMS;
+    public static final ForgeConfigSpec.ConfigValue<List<? extends String>> DEATH_KEEP_TAGS;
     public static final ForgeConfigSpec.IntValue DEATH_CRYPTO_LOSS_PERCENT;
     public static final ForgeConfigSpec.IntValue NODE_MINUTES_BEFORE_END;
 
@@ -573,22 +585,55 @@ public final class Config {
         b.pop();
 
         b.push("match");
-        b.comment("Рабочая длина катки — полтора-два часа, по умолчанию 90 минут. Матч идёт matchDuration минут, потом finalDuration минут — кровати и маяки отключены, смерть перманентная. Победитель — команда с максимумом очков.");
-        MATCH_DURATION_MINUTES = b.defineInRange("matchDurationMinutes", 90, 5, 180);
+        b.comment("Полная длительность матча вместе с финалом. По умолчанию 135 минут; допустимо 120–150.");
+        MATCH_DURATION_MINUTES = b.defineInRange("matchDurationMinutes", 135, 120, 150);
         b.comment("Отсутствие PvP в начале матча, в секундах: игроки не могут ранить друг друга, удар даже не проходит. Мобы, падение, огонь и лава бьют как обычно. Отсчёт от старта матча, 0 — PvP сразу.");
         PVP_FREE_SECONDS = b.defineInRange("pvpFreeSeconds", 90, 0, 7200);
-        FINAL_DURATION_MINUTES = b.defineInRange("finalDurationMinutes", 10, 1, 30);
+        b.comment("Последние минуты общей длительности: респаун отключён, смерть перманентная.");
+        FINAL_DURATION_MINUTES = b.defineInRange("finalDurationMinutes", 15, 5, 30);
         b.comment("Очки — это не цель катки, а только способ выбрать победителя, если после финала живы несколько отрядов. Цель — сломать все чужие маяки и выжить.");
         SCORE_KILL = b.defineInRange("scoreKill", 2, 0, 100);
         SCORE_BED = b.defineInRange("scoreBed", 3, 0, 100);
         b.comment("Сломанный маяк стоит дорого: это и есть главная цель катки.");
         SCORE_BEACON = b.defineInRange("scoreBeacon", 8, 0, 100);
-        REVIVE_STAND_SECONDS = b.defineInRange("reviveStandSeconds", 5, 1, 30);
-        DOWNED_DURATION_TICKS = b.defineInRange("downedDurationTicks", 200, 40, 1200);
+        REVIVE_STAND_SECONDS = b.defineInRange("reviveStandSeconds", 10, 3, 60);
+        DOWNED_DURATION_TICKS = b.defineInRange("downedDurationTicks", 600, 200, 1200);
         b.comment("Сколько секунд от старта маяк отряда нельзя сломать: он стоит в бункере под землёй, а это защита от раннего набега. 0 — без щита.");
         BEACON_SHIELD_SECONDS = b.defineInRange("beaconShieldSeconds", 600, 0, 7200);
+        b.comment("Радиус предупреждения о противнике у маяка. 0 — выключить датчик.");
+        BEACON_ALERT_RADIUS = b.defineInRange("beaconAlertRadius", 20, 0, 128);
+        b.comment("Минимальная пауза между повторными предупреждениями датчика маяка.");
+        BEACON_ALERT_COOLDOWN_SECONDS = b.defineInRange("beaconAlertCooldownSeconds", 20, 3, 300);
+        b.comment("Базовое число сегментов прочности маяка первого уровня.");
+        BEACON_BASE_INTEGRITY = b.defineInRange("beaconBaseIntegrity", 3, 1, 20);
+        b.comment("Дополнительные сегменты прочности за каждый уровень после первого.");
+        BEACON_INTEGRITY_PER_TIER = b.defineInRange("beaconIntegrityPerTier", 1, 0, 10);
+        b.comment("Сколько секунд после урона нельзя ремонтировать маяк.");
+        BEACON_REPAIR_COOLDOWN_SECONDS = b.defineInRange("beaconRepairCooldownSeconds", 30, 0, 300);
+        b.comment("Предмет и количество для ремонта одного сегмента.");
+        BEACON_REPAIR_ITEM = b.define("beaconRepairItem", "minecraft:iron_ingot");
+        BEACON_REPAIR_ITEM_COUNT = b.defineInRange("beaconRepairItemCount", 8, 1, 64);
+        b.comment("Атомарная стоимость уровней маяка. Формат item*count; уровни усиливают только сам маяк.");
+        BEACON_TIER2_COST = b.defineList("beaconTier2Cost",
+                List.of("minecraft:iron_ingot*64", "minecraft:copper_ingot*32", "minecraft:redstone*16"), o -> o instanceof String);
+        BEACON_TIER3_COST = b.defineList("beaconTier3Cost",
+                List.of("minecraft:iron_block*32", "minecraft:diamond*8", "minecraft:obsidian*32"), o -> o instanceof String);
+        b.comment("Entity registry IDs ракет, которые снимают один сегмент маяка. Остальные взрывы ядро не повреждают.");
+        BEACON_ROCKET_ENTITIES = b.defineList("beaconRocketEntities", List.of(
+                "superbwarfare:rpg_rocket_standard", "superbwarfare:rpg_rocket_tbg",
+                "superbwarfare:javelin_missile", "superbwarfare:small_rocket",
+                "superbwarfare:medium_rocket", "superbwarfare:wire_guide_missile",
+                "superbwarfare:agm_65", "superbwarfare:kh_39"), o -> o instanceof String);
         b.comment("Смерть забирает расходники: патроны, еду, аптечки, порох и блоки падают сумкой на месте падения, союзник может подобрать. Оружие, броня, терминалы, SIM и крипта остаются.");
         DEATH_DROP_CONSUMABLES = b.define("deathDropConsumables", true);
+        b.comment("Дополнительные registry IDs предметов, которые считаются оружием/критическим оборудованием и не выпадают.");
+        DEATH_KEEP_ITEMS = b.defineList("deathKeepItems", List.of(
+                "tacz:modern_kinetic_gun", "tacz:attachment",
+                "blackchannel:burner_phone", "blackchannel:field_laptop", "blackchannel:defibrillator",
+                "ballistix:rocketlauncher", "ballistix:radargun", "sbw_ew_addon:electromagnetic_gun"), o -> o instanceof String);
+        b.comment("Дополнительные item tags оружия/брони, которые не выпадают.");
+        DEATH_KEEP_TAGS = b.defineList("deathKeepTags", List.of(
+                "superbwarfare:gun", "superbwarfare:military_armor", "superbwarfare:military_armor_heavy"), o -> o instanceof String);
         b.comment("Сколько процентов кошелька теряется при окончательной смерти (в спектатор). 0 — не терять.");
         DEATH_CRYPTO_LOSS_PERCENT = b.defineInRange("deathCryptoLossPercent", 25, 0, 100);
         b.pop();
@@ -680,8 +725,8 @@ public final class Config {
         b.push("events");
         b.comment("События вечера: раз в eventIntervalMinutes канал объявляет ЭМИ-шторм, тишину, аукцион или сводку. false — не проводить.");
         EVENT_ENABLED = b.define("eventsEnabled", true);
-        EVENT_FIRST_MINUTE = b.defineInRange("eventFirstMinute", 20, 1, 180);
-        EVENT_INTERVAL_MINUTES = b.defineInRange("eventIntervalMinutes", 18, 5, 180);
+        EVENT_FIRST_MINUTE = b.defineInRange("eventFirstMinute", 15, 1, 180);
+        EVENT_INTERVAL_MINUTES = b.defineInRange("eventIntervalMinutes", 12, 5, 180);
         b.comment("Аукцион: раз в катку на рынок выставляется лот, который никто не видит до покупки. Торгуются вслепую.");
         AUCTION_ENABLED = b.define("auctionEnabled", true);
         b.comment("Узел: терминал в центре карты включается за nodeMinutesBeforeEnd минут до конца финала и даёт очки за удержание. 0 — не включать.");

@@ -4,6 +4,7 @@ import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import dev.blackchannel.api.BlackChannelAPI;
 import dev.blackchannel.data.NetData;
+import dev.blackchannel.data.MatchData;
 import dev.blackchannel.logic.Bridges;
 import dev.blackchannel.logic.Devices;
 import dev.blackchannel.logic.Minigame;
@@ -69,7 +70,6 @@ public final class ModCommands {
             NetData.Profile profile = NetData.get(player).profile(player.getUUID());
             SignalEnv.Link link = SignalEnv.link(player, profile);
             source.sendSuccess(() -> Msg.paint(Component.translatable("blackchannel.cmd.status",
-                    profile.handle,
                     profile.lastName,
                     profile.crypto,
                     profile.vpn,
@@ -105,7 +105,9 @@ public final class ModCommands {
 
     private static int reveal(CommandSourceStack source, ServerPlayer player) {
         NetData.Profile profile = NetData.get(player).profile(player.getUUID());
-        source.sendSuccess(() -> Msg.paint(Component.translatable("blackchannel.cmd.reveal", player.getGameProfile().getName(), profile.handle, Str.dimShort(profile.lastDim), profile.lastX, profile.lastY, profile.lastZ)), false);
+        String sector = Str.sector(MatchData.get(player.getServer()), profile.lastX, profile.lastZ);
+        source.sendSuccess(() -> Msg.paint(Component.translatable("blackchannel.cmd.reveal",
+                player.getGameProfile().getName(), sector)), false);
         return 1;
     }
 }

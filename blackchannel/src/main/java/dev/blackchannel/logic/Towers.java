@@ -21,15 +21,12 @@ import net.minecraft.sounds.SoundSource;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
-import net.minecraft.world.phys.AABB;
 import net.minecraft.world.level.ClipContext;
-import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayDeque;
@@ -332,6 +329,98 @@ public final class Towers {
         return false;
     }
 
+    public static boolean isGeneratedTowerPart(ServerLevel level, BlockPos pos) {
+        if (level == null || pos == null) return false;
+        MatchData match = MatchData.get(level.getServer());
+        if (!Str.dim(level).equals(match.dim)) return false;
+        for (MatchData.TowerInfo info : match.towerInfos) {
+            if (isTowerPart(info.pos, pos)) return true;
+        }
+        return false;
+    }
+
+    public static boolean isNearGeneratedTower(ServerLevel level, BlockPos pos, int margin) {
+        if (level == null || pos == null) return false;
+        MatchData match = MatchData.get(level.getServer());
+        if (!Str.dim(level).equals(match.dim)) return false;
+        int extra = Math.max(0, margin);
+        for (MatchData.TowerInfo info : match.towerInfos) {
+            int dx = Math.abs(pos.getX() - info.pos.getX());
+            int dz = Math.abs(pos.getZ() - info.pos.getZ());
+            int dy = pos.getY() - info.pos.getY();
+            if (dx <= PLATFORM + extra && dz <= PLATFORM + extra
+                    && dy >= -extra && dy <= HEIGHT + 7 + extra) return true;
+        }
+        return false;
+    }
+
+    private static boolean isTowerPart(BlockPos base, BlockPos pos) {
+        int dx = pos.getX() - base.getX();
+        int dy = pos.getY() - base.getY();
+        int dz = pos.getZ() - base.getZ();
+        boolean shaft = dy >= 1 && dy <= HEIGHT && Math.abs(dx) <= 1 && Math.abs(dz) <= 1;
+        boolean deck = dy == HEIGHT + 1 && Math.abs(dx) <= PLATFORM && Math.abs(dz) <= PLATFORM;
+        boolean rail = dy == HEIGHT + 2 && Math.abs(dx) <= PLATFORM && Math.abs(dz) <= PLATFORM
+                && (Math.abs(dx) == PLATFORM || Math.abs(dz) == PLATFORM);
+        boolean terminal = dy == HEIGHT + 2 && dx == 0 && dz == TERMINAL_OFFSET_Z;
+        boolean chest = dy == HEIGHT + 2 && dx == 1 && dz == 1;
+        boolean mast = dx == -2 && dz == -2 && dy >= HEIGHT + 3 && dy <= HEIGHT + 7;
+        return shaft || deck || rail || terminal || chest || mast;
+    }
+
+    private static BlockState expectedTowerPart(MatchData match, MatchData.TowerInfo info, BlockPos pos) {
+        int dx = pos.getX() - info.pos.getX();
+        int dy = pos.getY() - info.pos.getY();
+        int dz = pos.getZ() - info.pos.getZ();
+        if (dy >= 1 && dy <= HEIGHT && Math.abs(dx) <= 1 && Math.abs(dz) <= 1) {
+            return dx == 0 && dz == 0
+                    ? Blocks.LADDER.defaultBlockState().setValue(net.minecraft.world.level.block.LadderBlock.FACING, Direction.EAST)
+                    : Blocks.STONE_BRICKS.defaultBlockState();
+        }
+        if (dy == HEIGHT + 1 && Math.abs(dx) <= PLATFORM && Math.abs(dz) <= PLATFORM) {
+            if (dx == 0 && dz == 0) return Blocks.LADDER.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.LadderBlock.FACING, Direction.EAST);
+            return Math.abs(dx) == PLATFORM || Math.abs(dz) == PLATFORM
+                    ? Blocks.SMOOTH_STONE_SLAB.defaultBlockState() : Blocks.STONE_BRICKS.defaultBlockState();
+        }
+        if (dy == HEIGHT + 2 && dx == 0 && dz == TERMINAL_OFFSET_Z) {
+            return ModContent.TOWER_TERMINAL.get().defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.HorizontalDirectionalBlock.FACING, Direction.SOUTH);
+        }
+        if (dy == HEIGHT + 2 && dx == 1 && dz == 1) return Blocks.CHEST.defaultBlockState();
+        if (dy == HEIGHT + 2 && (Math.abs(dx) == PLATFORM || Math.abs(dz) == PLATFORM)) {
+            return Blocks.IRON_BARS.defaultBlockState();
+        }
+        if (dx == -2 && dz == -2 && dy >= HEIGHT + 3 && dy <= HEIGHT + 6) {
+            return Blocks.IRON_BARS.defaultBlockState();
+        }
+        if (dx == -2 && dz == -2 && dy == HEIGHT + 7) {
+            if (info.owner == null || info.owner.isEmpty()) return Blocks.GRAY_CONCRETE.defaultBlockState();
+            return coloredConcrete(match.teamColorIdx.getOrDefault(info.owner, 11));
+        }
+        return Blocks.AIR.defaultBlockState();
+    }
+
+    private static void repairStructure(ServerLevel level, MatchData match, MatchData.TowerInfo info) {
+        BlockPos base = info.pos;
+        for (int dy = 1; dy <= HEIGHT + 7; dy++) {
+            int radius = dy == HEIGHT + 1 || dy == HEIGHT + 2 ? PLATFORM : 2;
+            for (int dx = -radius; dx <= radius; dx++) {
+                for (int dz = -radius; dz <= radius; dz++) {
+                    BlockPos pos = base.offset(dx, dy, dz);
+                    if (!isTowerPart(base, pos) || !level.isLoaded(pos)) continue;
+                    BlockState expected = expectedTowerPart(match, info, pos);
+                    if (expected.isAir() || level.getBlockState(pos).equals(expected)) continue;
+                    level.setBlock(pos, expected, 3);
+                    if (expected.is(Blocks.CHEST) && level.getBlockEntity(pos) instanceof net.minecraft.world.level.block.entity.ChestBlockEntity box) {
+                        box.getPersistentData().putBoolean("bcLoot", true);
+                        box.setChanged();
+                    }
+                }
+            }
+        }
+    }
+
     public static BlockPos terminalPos(MatchData.TowerInfo info) {
         return info.pos.offset(0, TERMINAL_OFFSET_Y, TERMINAL_OFFSET_Z);
     }
@@ -413,9 +502,8 @@ public final class Towers {
             BlockState colored = coloredConcrete(idx);
             level.setBlock(beacon, colored, 3);
         }
-        String h = capturer == null ? "?" : dev.blackchannel.data.NetData.get(server).profile(capturer.getUUID()).handle;
         String name = capturer == null ? "?" : capturer.getGameProfile().getName();
-        Component msg = Msg.paint(Component.translatable("blackchannel.tower.captured", h.isEmpty() ? name : h, crew, info.pos.getX(), info.pos.getZ()));
+        Component msg = Msg.paint(Component.translatable("blackchannel.tower.captured", name, crew));
         for (ServerPlayer p : server.getPlayerList().getPlayers()) p.sendSystemMessage(msg);
         Announcer.voiceAll(server, "tower_captured");
     }
@@ -456,6 +544,9 @@ public final class Towers {
     public static void tick(MinecraftServer server, MatchData match, ServerLevel level, long now) {
         tickCameras(server, match, level, now);
         if (!match.active || match.towerInfos.isEmpty()) return;
+        if (now % 200L == 0L) {
+            for (MatchData.TowerInfo info : match.towerInfos) repairStructure(level, match, info);
+        }
         zoneAlerts(server, match, now);
         for (MatchData.TowerInfo info : match.towerInfos) {
             if (info.disabledUntil > now) continue;
@@ -479,25 +570,19 @@ public final class Towers {
             if (now >= info.nextSectorTick) {
                 info.nextSectorTick = now + Config.TOWER_SECTOR_SECONDS.get() * 20L;
                 int r = Config.TOWER_SECTOR_RADIUS.get();
+                String source = "passive:" + info.pos.asLong();
+                StrategicMap.beginScan(match, info.owner, source, now);
                 for (ServerPlayer enemy : server.getPlayerList().getPlayers()) {
                     if (enemy.serverLevel() != level) continue;
                     String eCrew = match.playerCrew.getOrDefault(enemy.getUUID(), "");
                     if (eCrew.equals(info.owner) || eCrew.isEmpty()) continue;
                     if (enemy.distanceToSqr(info.pos.getX(), enemy.getY(), info.pos.getZ()) > (long) r * r) continue;
                     if (match.permanentDead.contains(enemy.getUUID())) continue;
-                    // даём владельцам пеленг на этого врага
-                    for (ServerPlayer owner : server.getPlayerList().getPlayers()) {
-                        String oCrew = match.playerCrew.getOrDefault(owner.getUUID(), "");
-                        if (!oCrew.equals(info.owner)) continue;
-                        String handle = dev.blackchannel.data.NetData.get(server).profile(enemy.getUUID()).handle;
-                        if (handle == null || handle.isEmpty()) continue;
-                        // создаём intel с погрешностью 8% карты ~ trace base
-                        int err = Math.max(20, Config.TOWER_SECTOR_RADIUS.get() / 8);
-                        // смещаем как в Leak
-                        int sx = enemy.blockPosition().getX() + owner.getRandom().nextInt(err * 2 + 1) - err;
-                        int sz = enemy.blockPosition().getZ() + owner.getRandom().nextInt(err * 2 + 1) - err;
-                        dev.blackchannel.logic.Ops.noteFix(server, owner.getUUID(), handle, dev.blackchannel.data.NetData.get(server).profile(enemy.getUUID()).lastName, Str.dim(enemy.level()), sx, enemy.blockPosition().getY(), sz, err, false, "blackchannel.log.tower_sector");
-                    }
+                    StrategicMap.recordPlayer(match, info.owner, enemy.blockPosition(), now, source);
+                }
+                for (var beacon : match.teamBeacons.entrySet()) {
+                    if (beacon.getKey().equals(info.owner) || beacon.getValue().distSqr(info.pos) > (long) r * r) continue;
+                    StrategicMap.recordBeacon(match, info.owner, beacon.getValue(), now, source);
                 }
                 match.setDirty();
             }
@@ -529,16 +614,16 @@ public final class Towers {
             for (int dx : new int[]{-PLATFORM, PLATFORM}) for (int dz : new int[]{-PLATFORM, PLATFORM}) {
                 level.getChunk((g.getX() + dx) >> 4, (g.getZ() + dz) >> 4);
             }
-            int top = g.getY()+HEIGHT+1;
-            for(int dx=-PLATFORM; dx<=PLATFORM; dx++) for(int dz=-PLATFORM; dz<=PLATFORM; dz++) level.setBlock(new BlockPos(g.getX()+dx, top, g.getZ()+dz), net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(), 3);
-            for(int dy=1; dy<=HEIGHT+6; dy++) for(int dx=-1; dx<=1; dx++) for(int dz=-1; dz<=1; dz++) level.setBlock(new BlockPos(g.getX()+dx, g.getY()+dy, g.getZ()+dz), net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(),3);
-            level.setBlock(new BlockPos(g.getX(), top+1, g.getZ()), net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(),3);
-            level.setBlock(new BlockPos(g.getX(), top+1, g.getZ()+1), net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(),3);
-            // перила по краю площадки и антенна с маячком, которых не было в очистке выше
-            for (int dx=-PLATFORM; dx<=PLATFORM; dx++) for (int dz=-PLATFORM; dz<=PLATFORM; dz++) {
-                level.setBlock(new BlockPos(g.getX()+dx, top+1, g.getZ()+dz), net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(),3);
+            for (int dy = 1; dy <= HEIGHT + 7; dy++) {
+                for (int dx = -PLATFORM; dx <= PLATFORM; dx++) {
+                    for (int dz = -PLATFORM; dz <= PLATFORM; dz++) {
+                        BlockPos pos = g.offset(dx, dy, dz);
+                        if (!isTowerPart(g, pos)) continue;
+                        if (level.getBlockEntity(pos) instanceof net.minecraft.world.Container container) container.clearContent();
+                        level.setBlock(pos, Blocks.AIR.defaultBlockState(), 3);
+                    }
+                }
             }
-            for (int dy=2; dy<=6; dy++) level.setBlock(new BlockPos(g.getX()-2, top+dy, g.getZ()-2), net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(),3);
         }
         match.towerInfos.clear(); match.towers.clear(); match.towersPlaced=false; pendingSlot=0; pendingAttempt=0; match.setDirty();
         ZONE_INSIDE.clear();
@@ -551,7 +636,7 @@ public final class Towers {
         int dur = seconds * 20;
         for (MatchData.TowerInfo info : match.towerInfos) {
             if (info.pos.distSqr(center) <= radiusSqr) {
-                info.disabledUntil = now + dur;
+                info.disabledUntil = Math.max(info.disabledUntil, now + dur);
                 clearHack(info);
             }
         }
@@ -586,12 +671,10 @@ public final class Towers {
                 if (p.blockPosition().distSqr(info.pos) > r2) continue;
                 after.add(p.getUUID());
                 if (before.contains(p.getUUID())) continue;
-                String handle = dev.blackchannel.data.NetData.get(server).profile(p.getUUID()).handle;
-                if (handle == null || handle.isEmpty()) handle = "?";
+                String name = p.getGameProfile().getName();
                 for (ServerPlayer owner : server.getPlayerList().getPlayers()) {
                     if (!info.owner.equals(match.playerCrew.get(owner.getUUID()))) continue;
-                    owner.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.tower.zone_enter",
-                            info.pos.getX(), info.pos.getZ(), handle)));
+                    owner.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.tower.zone_enter", name)));
                     owner.playNotifySound(SoundEvents.NOTE_BLOCK_BELL.value(), SoundSource.MASTER, 0.6f, 1.0f);
                 }
             }
@@ -608,7 +691,7 @@ public final class Towers {
         long now = level.getGameTime();
         BlockPos at = actor.blockPosition();
         String crew = match.playerCrew.getOrDefault(actor.getUUID(), "");
-        String handle = dev.blackchannel.data.NetData.get(server).profile(actor.getUUID()).handle;
+        String name = actor.getGameProfile().getName();
         for (MatchData.TowerInfo info : match.towerInfos) {
             if (info.owner == null || info.owner.isEmpty() || info.owner.equals(crew)) continue;
             if (info.disabledUntil > now) continue;
@@ -616,7 +699,7 @@ public final class Towers {
             for (ServerPlayer owner : server.getPlayerList().getPlayers()) {
                 String oCrew = match.playerCrew.getOrDefault(owner.getUUID(), "");
                 if (!oCrew.equals(info.owner)) continue;
-                owner.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.tower.intercept", action, handle, at.getX(), at.getZ(), info.pos.getX(), info.pos.getZ())));
+                owner.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.tower.intercept", action, name)));
                 owner.playNotifySound(SoundEvents.NOTE_BLOCK_CHIME.value(), SoundSource.MASTER, 0.7f, 1.5f);
                 // пеленг 400 уже даётся через общий механизм — дополнительно даём сектор
                 // создаём лёгкий intel без точки — только сообщение
@@ -643,7 +726,6 @@ public final class Towers {
     // ---------- безопасный обзор от вышки ----------
 
     private static final int CAM_TICKS = 20 * 60;
-    private static final int CAM_ENTITY_RADIUS = 40;
     private static final int CAM_CHECK_TICKS = 5;
     private static final int CAM_CHUNK_REFRESH_TICKS = 100;
     private static final int CAM_CHUNKS_PER_TICK = 2;
@@ -801,7 +883,7 @@ public final class Towers {
                 }
                 ModNetwork.sendCam(player, false, 0, 0, 0, 0f, 0f, 0);
                 player.displayClientMessage(Msg.paint(Component.translatable("blackchannel.tower.cam_fail")), true);
-                dev.blackchannel.BlackChannelMod.LOGGER.warn("Tower camera stream failed at {}: {}", camera, error.toString());
+                dev.blackchannel.BlackChannelMod.LOGGER.warn("Tower camera stream failed: {}", error.toString());
                 return;
             }
         }
@@ -809,7 +891,7 @@ public final class Towers {
         dev.blackchannel.data.NetData.get(server).setDirty();
         ModNetwork.syncStatus(player);
         player.displayClientMessage(Msg.paint(Component.translatable(
-                "blackchannel.tower.cam_ok", owned.pos.getX(), owned.pos.getZ(), CAM_TICKS / 20)), false);
+                "blackchannel.tower.cam_ok", CAM_TICKS / 20)), false);
         player.playNotifySound(SoundEvents.SPYGLASS_USE, SoundSource.MASTER, 1f, 1f);
     }
 
@@ -841,7 +923,7 @@ public final class Towers {
                 }
             }
             try {
-                if (check) sendCameraTargets(server, player, level, session, match);
+                // The video stream is enough; never send exact entity world positions to the client.
                 if (session.remote) {
                     if (session.pendingChunks.isEmpty() && now >= session.nextChunkRefreshTick) {
                         queueCameraChunks(session, now);
@@ -928,39 +1010,6 @@ public final class Towers {
             return true;
         }
         return false;
-    }
-
-    private static void sendCameraTargets(MinecraftServer server, ServerPlayer player, ServerLevel level,
-                                          CameraSession session, MatchData match) {
-        Vec3 center = Vec3.atCenterOf(session.camera);
-        AABB area = new AABB(center.x - CAM_ENTITY_RADIUS, center.y - 32, center.z - CAM_ENTITY_RADIUS,
-                center.x + CAM_ENTITY_RADIUS, center.y + 32, center.z + CAM_ENTITY_RADIUS);
-        List<LivingEntity> entities = level.getEntitiesOfClass(LivingEntity.class, area,
-                entity -> entity != player && entity.isAlive() && !entity.isInvisible());
-        entities.sort(Comparator.comparingDouble(entity -> entity.distanceToSqr(center)));
-        String viewerCrew = match.playerCrew.getOrDefault(player.getUUID(), "");
-        List<ModNetwork.CamTarget> targets = new ArrayList<>();
-        for (LivingEntity entity : entities) {
-            Vec3 targetPos = new Vec3(entity.getX(), entity.getY() + entity.getBbHeight() * 0.5, entity.getZ());
-            if (level.clip(new ClipContext(center, targetPos, ClipContext.Block.COLLIDER,
-                    ClipContext.Fluid.NONE, player)).getType() != HitResult.Type.MISS) continue;
-            int kind = 2;
-            String label = "";
-            if (entity instanceof ServerPlayer target) {
-                if (target.isSpectator()) continue;
-                String targetCrew = match.playerCrew.getOrDefault(target.getUUID(), "");
-                kind = !viewerCrew.isEmpty() && viewerCrew.equals(targetCrew) ? 1 : 0;
-                if (kind == 1) {
-                    var targetProfile = dev.blackchannel.data.NetData.get(server).profile(target.getUUID());
-                    label = targetProfile.handle == null || targetProfile.handle.isEmpty()
-                            ? target.getGameProfile().getName() : targetProfile.handle;
-                }
-            }
-            targets.add(new ModNetwork.CamTarget((float) entity.getX(),
-                    (float) (entity.getY() + entity.getBbHeight() * 0.5), (float) entity.getZ(), label, kind));
-            if (targets.size() >= 32) break;
-        }
-        ModNetwork.sendCamTargets(player, targets);
     }
 
     private static void releaseCameraTicket(MinecraftServer server, CameraSession session) {
@@ -1075,12 +1124,12 @@ public final class Towers {
             boolean hit = affected.contains(pos) || (center.distanceToSqr(target) <= 5.0 * 5.0
                     && ray.getBlockPos().equals(pos));
             if (!hit || !level.getBlockState(pos).is(ModContent.TOWER_TERMINAL.get())) continue;
-            affected.removeIf(pos::equals);
             info.disabledUntil = Math.max(info.disabledUntil,
                     now + Config.TOWER_BREAK_DISABLE_SECONDS.get() * 20L);
             clearHack(info);
             changed = true;
         }
+        affected.removeIf(pos -> isGeneratedTowerPart(level, pos));
         if (changed) match.setDirty();
     }
 
@@ -1243,18 +1292,23 @@ public final class Towers {
         if (profile.crypto < cost) { player.displayClientMessage(Msg.paint(Component.translatable("blackchannel.result.need_crypto", cost)), true); return; }
         profile.crypto -= cost;
         int r = Config.TOWER_SECTOR_RADIUS.get();
-        int err = Math.max(15, r/10);
+        StrategicMap.beginScan(match, crew, "active", now);
         for (ServerPlayer enemy : server.getPlayerList().getPlayers()) {
             if (enemy==player) continue;
             if (enemy.serverLevel() != level) continue;
             if (crew.equals(match.playerCrew.getOrDefault(enemy.getUUID(), ""))) continue;
             if (enemy.distanceToSqr(owned.pos.getX(), enemy.getY(), owned.pos.getZ()) > (long)r*r) continue;
             if (match.permanentDead.contains(enemy.getUUID())) continue;
-            String handle = dev.blackchannel.data.NetData.get(server).profile(enemy.getUUID()).handle;
-            if (handle==null||handle.isEmpty()) continue;
-            int sx = enemy.blockPosition().getX() + player.getRandom().nextInt(err*2+1)-err;
-            int sz = enemy.blockPosition().getZ() + player.getRandom().nextInt(err*2+1)-err;
-            Ops.noteFix(server, player.getUUID(), handle, dev.blackchannel.data.NetData.get(server).profile(enemy.getUUID()).lastName, Str.dim(enemy.level()), sx, enemy.blockPosition().getY(), sz, err, false, "blackchannel.log.tower_sector");
+            StrategicMap.recordPlayer(match, crew, enemy.blockPosition(), now, "active");
+        }
+        for (var beacon : match.teamBeacons.entrySet()) {
+            if (beacon.getKey().equals(crew) || beacon.getValue().distSqr(owned.pos) > (long) r * r) continue;
+            StrategicMap.recordBeacon(match, crew, beacon.getValue(), now, "active");
+            for (ServerPlayer defender : server.getPlayerList().getPlayers()) {
+                if (beacon.getKey().equals(match.playerCrew.getOrDefault(defender.getUUID(), ""))) {
+                    defender.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.tower.beacon_scanned")));
+                }
+            }
         }
         player.displayClientMessage(Msg.paint(Component.translatable("blackchannel.tower.scan_ok", r)), true);
         player.playNotifySound(SoundEvents.BEACON_POWER_SELECT, SoundSource.MASTER, 1f, 1.2f);
@@ -1273,15 +1327,7 @@ public final class Towers {
             if (info.owner == null || info.owner.isEmpty() || info.owner.equals(crew)) continue;
             if (info.disabledUntil > now) continue;
             if (at.distSqr(info.pos) > (long) Config.TOWER_PELENG_RADIUS.get() * Config.TOWER_PELENG_RADIUS.get()) continue;
-            String handle = dev.blackchannel.data.NetData.get(server).profile(noiser.getUUID()).handle;
-            if (handle == null || handle.isEmpty()) continue;
-            for (ServerPlayer owner : server.getPlayerList().getPlayers()) {
-                String oCrew = match.playerCrew.getOrDefault(owner.getUUID(), "");
-                if (!oCrew.equals(info.owner)) continue;
-                // создаём луч шума
-                int err = Math.max(20, 120 - amount);
-                Ops.noteFix(server, owner.getUUID(), handle, dev.blackchannel.data.NetData.get(server).profile(noiser.getUUID()).lastName, Str.dim(noiser.level()), at.getX(), at.getY(), at.getZ(), err, false, "blackchannel.log.tower_peleng");
-            }
+            StrategicMap.recordPlayer(match, info.owner, at, now, "noise");
         }
     }
 }

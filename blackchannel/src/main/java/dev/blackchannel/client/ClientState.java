@@ -49,6 +49,9 @@ public final class ClientState {
 
     // Match HUD state
     public static int matchTimeLeftSeconds;
+    public static int matchCenterX, matchCenterZ, matchSize;
+    public static int matchPhase;
+    public static int beaconTier, beaconIntegrity, beaconMaxIntegrity;
     public static boolean matchFinalActive;
     public static final Map<String, TeamScore> teamScores = new java.util.LinkedHashMap<>();
     public static int aliveCount;
@@ -59,9 +62,11 @@ public final class ClientState {
     public static boolean nodeActive;
     public static int nodeX, nodeZ;
     public static final List<TowerRow> towers = new ArrayList<>();
+    public static final List<SectorRow> sectors = new ArrayList<>();
     public static final List<String> selfCrew = new ArrayList<>();
 
-    public static final class TowerRow { public int x, y, z; public String owner = ""; public boolean own, disabled; }
+    public static final class TowerRow { public int x, z; public String owner = ""; public boolean own, disabled; }
+    public record SectorRow(int col, int row, int players, int beacons, int age) {}
     public static final class TeamScore {
         public String code;
         public int score;
@@ -130,13 +135,21 @@ public final class ClientState {
             matchEnded = false;
             nodeActive = false;
             towers.clear();
+            sectors.clear();
             teamScores.clear();
             return;
         }
         matchActive = m.getBoolean("on");
         matchEnded = m.getBoolean("ended");
         matchFinalActive = m.getBoolean("final");
+        matchPhase = m.getInt("phase");
         matchTimeLeftSeconds = m.getInt("timeLeft");
+        matchCenterX = m.getInt("centerX");
+        matchCenterZ = m.getInt("centerZ");
+        matchSize = m.getInt("size");
+        beaconTier = m.getInt("beaconTier");
+        beaconIntegrity = m.getInt("beaconHp");
+        beaconMaxIntegrity = m.getInt("beaconMax");
         nodeActive = m.getBoolean("nodeActive");
         nodeX = m.getInt("nodeX");
         nodeZ = m.getInt("nodeZ");
@@ -146,12 +159,18 @@ public final class ClientState {
             CompoundTag c = tw.getCompound(i);
             TowerRow r = new TowerRow();
             r.x = c.getInt("x");
-            r.y = c.getInt("y");
             r.z = c.getInt("z");
             r.owner = c.getString("owner");
             r.own = c.getBoolean("own");
             r.disabled = c.getLong("dis") > 0;
             towers.add(r);
+        }
+        sectors.clear();
+        ListTag sectorRows = m.getList("sectors", Tag.TAG_COMPOUND);
+        for (int i = 0; i < sectorRows.size(); i++) {
+            CompoundTag c = sectorRows.getCompound(i);
+            sectors.add(new SectorRow(c.getInt("col"), c.getInt("row"), c.getInt("players"),
+                    c.getInt("beacons"), c.getInt("age")));
         }
         aliveCount = m.getInt("alive");
         selfStatus = m.getString("selfStatus");
@@ -182,9 +201,7 @@ public final class ClientState {
 
     public static void applyStatus(CompoundTag tag) {
         applyBase(tag);
-        if (tag.contains("radarHud")) radarHud = tag.getBoolean("radarHud");
-        // Миникарта живёт и при закрытом телефоне: блипы приходят в статус-пакете
-        if (tag.contains("blips")) readBlips(tag.getList("blips", Tag.TAG_COMPOUND));
+        if (tag.contains("match")) readMatchState(tag.getCompound("match"));
     }
 
     private static void applyBase(CompoundTag tag) {
@@ -211,7 +228,7 @@ public final class ClientState {
         cdD = tag.getInt("cdD");
         cdS = tag.getInt("cdS");
         cdB = tag.getInt("cdB");
-        radarR = Math.max(8, tag.getInt("radarR"));
+        radarR = Math.max(1, tag.getInt("radarR"));
         strikeT = tag.getInt("strikeT");
         strikeX = tag.getInt("strikeX");
         strikeY = tag.getInt("strikeY");
@@ -265,9 +282,7 @@ public final class ClientState {
             row.id = c.getInt("id");
             row.handle = c.getString("h");
             row.dim = c.getString("dim");
-            row.x = c.getInt("x");
-            row.y = c.getInt("y");
-            row.z = c.getInt("z");
+            row.sector = c.getString("sector");
             row.err = c.getInt("e");
             row.age = c.getInt("age");
             row.stale = c.getBoolean("stale");
@@ -291,8 +306,6 @@ public final class ClientState {
             CompoundTag c = list.getCompound(i);
             BeamRow row = new BeamRow();
             row.handle = c.getString("h");
-            row.ox = c.getInt("ox");
-            row.oz = c.getInt("oz");
             row.angle = c.getDouble("a");
             row.alpha = c.getDouble("w");
             row.samples = c.getInt("n");
@@ -315,7 +328,8 @@ public final class ClientState {
         blips.clear();
         for (int i = 0; i < list.size(); i++) {
             CompoundTag c = list.getCompound(i);
-            blips.add(new Blip(c.getInt("dx"), c.getInt("dz"), c.getInt("dist"), c.getString("kind"), c.getString("label")));
+            int range = c.contains("range") ? c.getInt("range") : radarR;
+            blips.add(new Blip(c.getInt("dx"), c.getInt("dz"), c.getInt("dist"), Math.max(1, range), c.getString("kind"), c.getString("label")));
         }
     }
 
@@ -342,7 +356,7 @@ public final class ClientState {
         trackers.clear();
         for (int i = 0; i < list.size(); i++) {
             CompoundTag c = list.getCompound(i);
-            trackers.add(new TrackRow(c.getString("label"), c.getString("dim"), c.getInt("x"), c.getInt("y"), c.getInt("z"), c.getBoolean("live")));
+            trackers.add(new TrackRow(c.getString("label"), c.getString("dim"), c.getString("dir"), c.getInt("dist"), c.getBoolean("live")));
         }
     }
 
@@ -392,26 +406,50 @@ public final class ClientState {
 
     /** Пеленг: точка приёма, направление и ширина. */
     public static final class BeamRow {
-        public int ox, oz, age, samples;
+        public int age, samples;
         public double angle, alpha;
         public String handle = "", dim = "", source = "";
     }
 
     public static final class IntelRow {
-        public int id, x, y, z, err, age;
-        public String handle = "", dim = "";
+        public int id, err, age;
+        public String handle = "", dim = "", sector = "";
         public boolean stale;
     }
 
     public record ChatRow(String from, String text, boolean enc, int age) {}
-    public record Blip(int dx, int dz, int dist, String kind, String label) {}
+    public static void reset() {
+        handle = name = dm = crew = resultKey = toastKey = toastArg = toastLine = strikeDim = selfStatus = "";
+        channel = "darknet";
+        resultScope = "ops";
+        resultArgs = new String[0];
+        crypto = vpn = battery = signal = noise = emp = bomb = cdT = cdD = cdS = cdB = 0;
+        strikeT = strikeX = strikeY = strikeZ = ownStrikeT = toastId = seenToast = sat = rackCharge = 0;
+        matchTimeLeftSeconds = aliveCount = selfDownedSeconds = matchPhase = nodeX = nodeZ = 0;
+        matchCenterX = matchCenterZ = matchSize = 0;
+        beaconTier = beaconIntegrity = beaconMaxIntegrity = 0;
+        toastUntil = 0L;
+        radarR = 1;
+        airplane = dnd = jammed = faraday = uplink = dish = radarHud = ids = hard = rackHackable = false;
+        blips.clear(); beams.clear(); intel.clear(); chat.clear(); listings.clear(); trackers.clear();
+        logs.clear(); deanons.clear(); heard.clear(); contacts.clear(); contracts.clear();
+        floodLines.clear(); floodImages.clear(); peek.clear();
+        towers.clear(); sectors.clear(); teamScores.clear(); selfCrew.clear(); cfg.clear();
+        matchActive = matchEnded = nodeActive = matchFinalActive = false;
+        optic = new byte[0];
+        opticColor = new int[0];
+        opticHx = opticHz = opticConf = opticErr = -1;
+        opticBearing = opticBiome = opticHandle = opticDim = "";
+    }
+
+    public record Blip(int dx, int dz, int dist, int range, String kind, String label) {}
     public static final class ListingRow {
         public int id, price, count;
         public String seller = "", desc = "", item = "", dim = "";
         public boolean intel, stale;
         public CompoundTag nbt = new CompoundTag();
     }
-    public record TrackRow(String label, String dim, int x, int y, int z, boolean live) {}
+    public record TrackRow(String label, String dim, String direction, int distance, boolean live) {}
     public record ContractRow(int id, String kind, int target, int progress, int reward, boolean desperate,
                               int left, String item) {}
     public record LogRow(String key, String arg, int age) {}

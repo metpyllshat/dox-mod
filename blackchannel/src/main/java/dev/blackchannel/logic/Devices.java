@@ -1,6 +1,8 @@
 package dev.blackchannel.logic;
 
+import dev.blackchannel.data.NetData;
 import dev.blackchannel.registry.ModContent;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
@@ -81,6 +83,20 @@ public final class Devices {
         return any[0] ? best[0] : 0;
     }
 
+    public static int battery(Player player, Item item) {
+        if (!has(player, item)) return 0;
+        if (player.getAbilities().instabuild) return 100;
+        int best = 0;
+        for (int i = 0; i < player.getInventory().getContainerSize(); i++) {
+            ItemStack stack = player.getInventory().getItem(i);
+            if (stack.is(item)) best = Math.max(best, battery(stack));
+        }
+        for (ItemStack stack : Bridges.curios(player)) {
+            if (stack.is(item)) best = Math.max(best, battery(stack));
+        }
+        return best;
+    }
+
     public static void drain(Player player, int amount) {
         if (amount <= 0 || player.getAbilities().instabuild) return;
         ItemStack[] pick = {ItemStack.EMPTY};
@@ -108,16 +124,23 @@ public final class Devices {
         });
     }
 
-    public static ItemStack sample(String handle, boolean encrypted) {
+    public static ItemStack sample(String signalId, String shown, boolean encrypted) {
         ItemStack stack = new ItemStack(ModContent.SAMPLE.get());
-        stack.getOrCreateTag().putString("Handle", handle == null ? "" : handle);
+        if (signalId != null && !signalId.isBlank()) stack.getOrCreateTag().putString("Signal", signalId);
         stack.getOrCreateTag().putBoolean("Enc", encrypted);
-        if (!encrypted) stack.getOrCreateTag().putString("Shown", handle == null ? "" : handle);
+        if (!encrypted) stack.getOrCreateTag().putString("Shown", shown == null || shown.isBlank() ? "?" : shown);
         return stack;
     }
 
-    public static String sampleHandle(ItemStack stack) {
+    public static String sampleHandle(NetData data, ItemStack stack) {
         if (!stack.is(ModContent.SAMPLE.get()) || !stack.hasTag()) return "";
+        if (data != null && stack.getTag().contains("Signal")) {
+            return data.signalSampleTarget(stack.getTag().getString("Signal"));
+        }
+        if (data != null && stack.getTag().hasUUID("Target")) {
+            NetData.Profile profile = data.profileIfPresent(stack.getTag().getUUID("Target"));
+            if (profile != null) return profile.handle;
+        }
         return stack.getTag().getString("Handle");
     }
 
@@ -127,10 +150,11 @@ public final class Devices {
 
     public static ItemStack takeSample(Player player, String handle, boolean allowEncrypted, boolean consumeZero) {
         ItemStack found = ItemStack.EMPTY;
+        NetData data = player instanceof ServerPlayer sp ? NetData.get(sp) : null;
         for (int i = 0; i < player.getInventory().getContainerSize(); i++) {
             ItemStack stack = player.getInventory().getItem(i);
             if (!stack.is(ModContent.SAMPLE.get())) continue;
-            if (!handle.equals(sampleHandle(stack))) continue;
+            if (!handle.equals(sampleHandle(data, stack))) continue;
             boolean enc = sampleEncrypted(stack);
             if (enc && !allowEncrypted) continue;
             if (enc && consumeZero && !has(player, ModContent.ZERO.get())) continue;

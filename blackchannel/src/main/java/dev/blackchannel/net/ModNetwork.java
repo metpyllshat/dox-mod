@@ -19,7 +19,7 @@ import java.util.Optional;
 import java.util.function.Supplier;
 
 public final class ModNetwork {
-    private static final String PROTO = "3";
+    private static final String PROTO = "4";
     public static SimpleChannel CHANNEL;
     private static int id;
 
@@ -39,8 +39,6 @@ public final class ModNetwork {
         CHANNEL.registerMessage(id++, FloodPkt.class, FloodPkt::encode, FloodPkt::decode, FloodPkt::handle,
                 Optional.of(NetworkDirection.PLAY_TO_CLIENT));
         CHANNEL.registerMessage(id++, CamPkt.class, CamPkt::encode, CamPkt::decode, CamPkt::handle,
-                Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-        CHANNEL.registerMessage(id++, CamTargetsPkt.class, CamTargetsPkt::encode, CamTargetsPkt::decode, CamTargetsPkt::handle,
                 Optional.of(NetworkDirection.PLAY_TO_CLIENT));
     }
 
@@ -63,11 +61,6 @@ public final class ModNetwork {
     public static void sendCam(ServerPlayer player, boolean on, int x, int y, int z, float yaw, float pitch, int ticks) {
         if (CHANNEL == null || player == null) return;
         CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new CamPkt(on, x, y, z, yaw, pitch, ticks));
-    }
-
-    public static void sendCamTargets(ServerPlayer player, List<CamTarget> targets) {
-        if (CHANNEL == null || player == null) return;
-        CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new CamTargetsPkt(targets));
     }
 
     public static void open(ServerPlayer player, String screen) {
@@ -113,48 +106,6 @@ public final class ModNetwork {
             if (context.getDirection() == NetworkDirection.PLAY_TO_CLIENT) {
                 context.enqueueWork(() -> dev.blackchannel.client.TowerCam.apply(
                         msg.on, msg.x, msg.y, msg.z, msg.yaw, msg.pitch, msg.ticks));
-            }
-            context.setPacketHandled(true);
-        }
-    }
-
-    public record CamTarget(float x, float y, float z, String label, int kind) {}
-
-    /** Lightweight CCTV overlay; never injects remote entities into vanilla client tracking. */
-    public static final class CamTargetsPkt {
-        public final List<CamTarget> targets;
-
-        public CamTargetsPkt(List<CamTarget> targets) {
-            this.targets = targets == null ? List.of() : List.copyOf(targets);
-        }
-
-        public static void encode(CamTargetsPkt msg, FriendlyByteBuf buf) {
-            int count = Math.min(32, msg.targets.size());
-            buf.writeVarInt(count);
-            for (int i = 0; i < count; i++) {
-                CamTarget target = msg.targets.get(i);
-                buf.writeFloat(target.x());
-                buf.writeFloat(target.y());
-                buf.writeFloat(target.z());
-                buf.writeUtf(target.label(), 32);
-                buf.writeByte(Math.max(0, Math.min(2, target.kind())));
-            }
-        }
-
-        public static CamTargetsPkt decode(FriendlyByteBuf buf) {
-            int count = Math.min(32, Math.max(0, buf.readVarInt()));
-            List<CamTarget> targets = new ArrayList<>(count);
-            for (int i = 0; i < count; i++) {
-                targets.add(new CamTarget(buf.readFloat(), buf.readFloat(), buf.readFloat(),
-                        buf.readUtf(32), buf.readUnsignedByte()));
-            }
-            return new CamTargetsPkt(targets);
-        }
-
-        public static void handle(CamTargetsPkt msg, Supplier<NetworkEvent.Context> ctx) {
-            NetworkEvent.Context context = ctx.get();
-            if (context.getDirection() == NetworkDirection.PLAY_TO_CLIENT) {
-                context.enqueueWork(() -> dev.blackchannel.client.TowerCam.applyTargets(msg.targets));
             }
             context.setPacketHandled(true);
         }

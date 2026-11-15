@@ -17,10 +17,12 @@ import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.EntityJoinLevelEvent;
 import net.minecraftforge.event.entity.living.LivingDeathEvent;
+import net.minecraftforge.event.entity.living.LivingDestroyBlockEvent;
 import net.minecraftforge.event.entity.living.LivingHurtEvent;
 import net.minecraftforge.event.entity.living.LivingEvent;
 import net.minecraftforge.event.entity.player.AttackEntityEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.event.entity.player.PlayerContainerEvent;
 import net.minecraftforge.event.entity.player.PlayerInteractEvent;
 import net.minecraftforge.event.entity.item.ItemTossEvent;
 import net.minecraftforge.event.entity.living.LivingEntityUseItemEvent;
@@ -28,6 +30,7 @@ import net.minecraftforge.event.level.BlockEvent;
 import net.minecraftforge.event.level.BlockEvent.EntityPlaceEvent;
 import net.minecraftforge.event.level.ChunkEvent;
 import net.minecraftforge.event.level.ExplosionEvent;
+import net.minecraftforge.event.level.PistonEvent;
 import net.minecraftforge.event.server.ServerStartedEvent;
 import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -54,6 +57,9 @@ public final class GameEvents {
     @SubscribeEvent
     public static void join(EntityJoinLevelEvent event) {
         if (event.getLevel().isClientSide()) return;
+        if (event.getEntity() instanceof net.minecraft.world.entity.item.ItemEntity item && event.getLevel() instanceof ServerLevel level) {
+            dev.blackchannel.logic.Ops.migrateIdentityItem(level.getServer(), item.getItem());
+        }
         String name = event.getEntity().getClass().getName().toLowerCase(Locale.ROOT);
         if (name.contains("entityblast") || name.contains("emp")) Bridges.watch(event.getEntity());
     }
@@ -133,6 +139,7 @@ public final class GameEvents {
     @SubscribeEvent
     public static void login(PlayerEvent.PlayerLoggedInEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
+            dev.blackchannel.logic.Ops.migrateIdentityItems(player);
             Minigame.onLogin(player);
             dev.blackchannel.logic.Towers.restoreCam(player);
         }
@@ -145,7 +152,18 @@ public final class GameEvents {
 
     @SubscribeEvent
     public static void changedDimension(PlayerEvent.PlayerChangedDimensionEvent event) {
-        if (event.getEntity() instanceof ServerPlayer player) dev.blackchannel.logic.Towers.restoreCam(player);
+        if (event.getEntity() instanceof ServerPlayer player) {
+            dev.blackchannel.logic.Towers.restoreCam(player);
+            dev.blackchannel.net.ModNetwork.syncStatus(player);
+        }
+    }
+
+    @SubscribeEvent
+    public static void containerOpen(PlayerContainerEvent.Open event) {
+        if (!(event.getEntity() instanceof ServerPlayer player)) return;
+        for (net.minecraft.world.inventory.Slot slot : event.getContainer().slots) {
+            if (dev.blackchannel.logic.Ops.migrateIdentityItem(player.getServer(), slot.getItem())) slot.setChanged();
+        }
     }
 
     @SubscribeEvent
@@ -168,7 +186,11 @@ public final class GameEvents {
         }
         if (!(event.getEntity() instanceof ServerPlayer player) || !Minigame.isDowned(player)) return;
         // Лежачий может дёрнуть дефибриллятор на себе
-        if (Minigame.holdsDefib(player) && Minigame.selfDefib(player)) return;
+        if (Minigame.holdsDefib(player) && Minigame.selfDefib(player)) {
+            event.setCanceled(true);
+            event.setCancellationResult(net.minecraft.world.InteractionResult.SUCCESS);
+            return;
+        }
         event.setCanceled(true);
     }
 
@@ -180,10 +202,22 @@ public final class GameEvents {
             return;
         }
         if (event.getEntity() instanceof ServerPlayer player) {
-            // Удар током тому, кто начал ломать терминал вышки
-            dev.blackchannel.logic.Towers.terminalHit(player, event.getPos());
+            if (event.getLevel() instanceof ServerLevel level
+                    && dev.blackchannel.logic.Towers.isGeneratedTowerPart(level, event.getPos())) {
+                dev.blackchannel.logic.Towers.terminalHit(player, event.getPos());
+                event.setCanceled(true);
+                return;
+            }
+            Minigame.onBeaconHit(player, event.getPos());
         }
         if (event.getEntity() instanceof ServerPlayer player && Minigame.isDowned(player)) event.setCanceled(true);
+    }
+
+    @SubscribeEvent
+    public static void breakSpeed(PlayerEvent.BreakSpeed event) {
+        if (!event.getState().is(dev.blackchannel.registry.ModContent.BEACON.get())) return;
+        // Hard-cap enchanted and modded pickaxes so an objective beacon still takes roughly 15 seconds.
+        event.setNewSpeed(Math.min(event.getNewSpeed(), 6.0f));
     }
 
     @SubscribeEvent
@@ -214,15 +248,14 @@ public final class GameEvents {
         Minigame.onInteractEntity(event);
     }
 
-    @SubscribeEvent
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void broken(BlockEvent.BreakEvent event) {
         if (event.getPlayer() instanceof ServerPlayer player && dev.blackchannel.logic.Towers.isCamActive(player)) {
             event.setCanceled(true);
             return;
         }
-        // Терминал вышки не ломается насовсем: вышка отключается и работает снова
-        if (event.getPlayer() instanceof ServerPlayer breaker && dev.blackchannel.logic.Towers.onTerminalBreak(
-                breaker.getServer(), breaker, event.getPos())) {
+        if (event.getLevel() instanceof ServerLevel level
+                && dev.blackchannel.logic.Towers.isGeneratedTowerPart(level, event.getPos())) {
             event.setCanceled(true);
             return;
         }
@@ -231,7 +264,47 @@ public final class GameEvents {
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void placed(EntityPlaceEvent event) {
+        if (event.getLevel() instanceof ServerLevel level
+                && dev.blackchannel.logic.Towers.isGeneratedTowerPart(level, event.getPos())) {
+            event.setCanceled(true);
+            return;
+        }
         Minigame.onPlace(event);
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void multiPlaced(BlockEvent.EntityMultiPlaceEvent event) {
+        if (!(event.getLevel() instanceof ServerLevel level)) return;
+        for (var snapshot : event.getReplacedBlockSnapshots()) {
+            if (dev.blackchannel.logic.Towers.isGeneratedTowerPart(level, snapshot.getPos())) {
+                event.setCanceled(true);
+                return;
+            }
+        }
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void livingDestroy(LivingDestroyBlockEvent event) {
+        if (event.getEntity().level() instanceof ServerLevel level
+                && dev.blackchannel.logic.Towers.isGeneratedTowerPart(level, event.getPos())) event.setCanceled(true);
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void fluidPlace(BlockEvent.FluidPlaceBlockEvent event) {
+        if (event.getLevel() instanceof ServerLevel level
+                && dev.blackchannel.logic.Towers.isGeneratedTowerPart(level, event.getPos())) event.setCanceled(true);
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void toolModify(BlockEvent.BlockToolModificationEvent event) {
+        if (event.getLevel() instanceof ServerLevel level
+                && dev.blackchannel.logic.Towers.isGeneratedTowerPart(level, event.getPos())) event.setCanceled(true);
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void piston(PistonEvent.Pre event) {
+        if (event.getLevel() instanceof ServerLevel level
+                && dev.blackchannel.logic.Towers.isNearGeneratedTower(level, event.getPos(), 14)) event.setCanceled(true);
     }
 
     @SubscribeEvent

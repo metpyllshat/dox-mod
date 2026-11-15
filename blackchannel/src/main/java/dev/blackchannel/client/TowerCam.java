@@ -6,7 +6,6 @@ import net.minecraft.client.CameraType;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.network.chat.Component;
-import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.phys.Vec3;
@@ -15,7 +14,6 @@ import net.minecraftforge.client.event.MovementInputUpdateEvent;
 import net.minecraftforge.client.event.ScreenEvent;
 import net.minecraftforge.event.TickEvent;
 
-import java.util.List;
 
 /** Client-only render camera. The real player entity never leaves its body. */
 public final class TowerCam {
@@ -28,7 +26,6 @@ public final class TowerCam {
     private static boolean bodyOnGround;
     private static boolean previousNoPhysics;
     private static int ticksLeft;
-    private static List<ModNetwork.CamTarget> targets = List.of();
 
     private TowerCam() {}
 
@@ -55,7 +52,6 @@ public final class TowerCam {
         bodyZ = mc.player.getZ();
         bodyOnGround = mc.player.onGround();
         previousNoPhysics = mc.player.noPhysics;
-        targets = List.of();
         active = true;
         exitSent = false;
         if (proxy == null) {
@@ -117,10 +113,6 @@ public final class TowerCam {
         resetLocal();
     }
 
-    public static void applyTargets(List<ModNetwork.CamTarget> updated) {
-        if (active) targets = updated == null ? List.of() : List.copyOf(updated);
-    }
-
     /** Movement keys never move the body while the player is watching the feed. */
     public static void input(MovementInputUpdateEvent event) {
         if (!active) return;
@@ -141,43 +133,12 @@ public final class TowerCam {
         g.fill(0, 0, w, 18, 0xB0080D0F);
         g.fill(0, h - 18, w, h, 0xB0080D0F);
         Ui.scanlines(g, 0, 18, w, Math.max(0, h - 36), 0x10000000);
-        drawTargets(g, mc, w, h);
-        String live = Component.translatable("blackchannel.tower.cam_hud", x, z).getString();
+        String live = Component.translatable("blackchannel.tower.cam_hud").getString();
         g.drawString(mc.font, live, 8, 6, Ui.GREEN, false);
         String exit = Component.translatable(exitSent ? "blackchannel.tower.cam_closing" : "blackchannel.tower.cam_exit").getString();
         g.drawString(mc.font, exit, w - mc.font.width(exit) - 8, 6, Ui.MUTED, false);
         String time = String.format("%d:%02d", Math.max(0, ticksLeft / 20) / 60, Math.max(0, ticksLeft / 20) % 60);
         g.drawString(mc.font, time, 8, h - 13, Ui.AMBER, false);
-    }
-
-    private static void drawTargets(GuiGraphics g, Minecraft mc, int w, int h) {
-        if (mc.player == null || targets.isEmpty()) return;
-        double horizontalScale = w / (2.0 * Math.tan(Math.toRadians(35.0)));
-        double verticalScale = h / (2.0 * Math.tan(Math.toRadians(25.0)));
-        for (ModNetwork.CamTarget target : targets) {
-            double dx = target.x() - x;
-            double dy = target.y() - y;
-            double dz = target.z() - z;
-            double horizontal = Math.sqrt(dx * dx + dz * dz);
-            double distance = Math.sqrt(horizontal * horizontal + dy * dy);
-            if (distance < 0.5 || distance > 64.0) continue;
-            float targetYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
-            float targetPitch = (float) -Math.toDegrees(Math.atan2(dy, horizontal));
-            float yawDelta = Mth.wrapDegrees(targetYaw - mc.player.getYRot());
-            float pitchDelta = targetPitch - mc.player.getXRot();
-            if (Math.abs(yawDelta) > 48f || Math.abs(pitchDelta) > 32f) continue;
-            int sx = (int) Math.round(w / 2.0 + Math.tan(Math.toRadians(yawDelta)) * horizontalScale);
-            int sy = (int) Math.round(h / 2.0 + Math.tan(Math.toRadians(pitchDelta)) * verticalScale);
-            if (sx < 8 || sx >= w - 8 || sy < 24 || sy >= h - 24) continue;
-            int color = target.kind() == 1 ? Ui.GREEN : target.kind() == 2 ? Ui.AMBER : Ui.RED;
-            g.fill(sx - 5, sy - 5, sx - 1, sy - 4, color);
-            g.fill(sx + 1, sy - 5, sx + 5, sy - 4, color);
-            g.fill(sx - 5, sy + 4, sx - 1, sy + 5, color);
-            g.fill(sx + 1, sy + 4, sx + 5, sy + 5, color);
-            String label = target.label().isEmpty() ? Math.round(distance) + "m"
-                    : target.label() + " · " + Math.round(distance) + "m";
-            g.drawString(mc.font, label, sx - mc.font.width(label) / 2, sy + 8, color, false);
-        }
     }
 
     private static void requestExit() {
@@ -194,7 +155,6 @@ public final class TowerCam {
         active = false;
         exitSent = false;
         camera = null;
-        targets = List.of();
         ticksLeft = 0;
         if (wasActive && mc.player != null) {
             mc.player.noPhysics = previousNoPhysics;

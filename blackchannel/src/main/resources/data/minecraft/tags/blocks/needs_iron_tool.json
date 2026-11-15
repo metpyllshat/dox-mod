@@ -1,6 +1,7 @@
 {
   "replace": false,
   "values": [
-    "blackchannel:tower_terminal"
+    "blackchannel:tower_terminal",
+    "blackchannel:team_beacon"
   ]
 }

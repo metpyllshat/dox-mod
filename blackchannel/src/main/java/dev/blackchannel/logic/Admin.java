@@ -163,7 +163,7 @@ public final class Admin {
         NetData.Profile profile = netData.profile(player.getUUID());
         profile.handle = netData.uniqueHandle(player.getRandom());
         netData.setDirty();
-        player.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.admin.handle", profile.handle)));
+        player.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.admin.handle")));
     }
 
     private static void toBase(ServerPlayer player, MinecraftServer server) {
@@ -256,7 +256,7 @@ public final class Admin {
         player.getPersistentData().putInt(cursorKey, (index + 1) % targets.size());
         player.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.admin.tp_cycle",
                 Component.translatable("blackchannel.admin.location." + category.replace(':', '_')),
-                index + 1, targets.size(), landing.getX(), landing.getY(), landing.getZ())));
+                index + 1, targets.size())));
     }
 
     private static BlockPos safeLanding(ServerLevel level, BlockPos target) {
@@ -333,7 +333,7 @@ public final class Admin {
         }
         sb.append(", центр ").append(match.centerX).append(" ").append(match.centerZ).append(" (").append(match.size).append(")");
         sb.append(", очки ").append(scores);
-        sb.append(", позывной ").append(profile.handle).append(", шум ").append(profile.noise);
+        sb.append(", ник ").append(NetData.playerName(profile)).append(", шум ").append(profile.noise);
         player.sendSystemMessage(Msg.paint(Component.literal(sb.toString())));
     }
 }

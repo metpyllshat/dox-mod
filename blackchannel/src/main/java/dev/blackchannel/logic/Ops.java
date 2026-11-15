@@ -26,6 +26,8 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 
 import java.util.UUID;
+import java.util.HashMap;
+import java.util.Map;
 
 public final class Ops {
     private Ops() {}
@@ -78,9 +80,14 @@ public final class Ops {
     }
 
     private static final ThreadLocal<String> SCOPE = ThreadLocal.withInitial(() -> "ops");
+    private static final Map<UUID, Long> LAST_ACTION = new HashMap<>();
 
     public static void action(ServerPlayer player, String action, String arg) {
         if (player == null || action == null) return;
+        long tick = now(player.getServer());
+        long last = LAST_ACTION.getOrDefault(player.getUUID(), Long.MIN_VALUE / 2);
+        if (tick >= last && tick - last < 5L) return;
+        LAST_ACTION.put(player.getUUID(), tick);
         if (arg == null) arg = "";
         if (arg.length() > 180) arg = arg.substring(0, 180);
         SCOPE.set(scopeFor(action));
@@ -165,7 +172,7 @@ public final class Ops {
             return;
         }
         remember(self, other);
-        result(attacker, self, "blackchannel.result.identify_ok", other.handle, other.lastName);
+        result(attacker, self, "blackchannel.result.identify_ok", NetData.playerName(other));
         if (other.ids) alert(victim, attacker, "blackchannel.chat.ids_deanon");
         data.setDirty();
     }
@@ -191,30 +198,69 @@ public final class Ops {
     }
 
     public static void fileTag(ServerPlayer player, ItemStack stack) {
-        if (stack == null || !stack.hasTag() || !stack.getTag().contains("Handle")) return;
+        if (stack == null || !stack.hasTag()) return;
         if (!Devices.has(player, ModContent.PHONE.get())) {
             player.displayClientMessage(Msg.paint(Component.translatable("blackchannel.result.tag_need_phone")), true);
             return;
         }
         CompoundTag tag = stack.getTag();
-        String handle = tag.getString("Handle");
-        String name = tag.getString("Name");
         NetData data = NetData.get(player);
+        String handle = tag.contains("Signal") ? data.signalSampleTarget(tag.getString("Signal")) : tag.getString("Handle");
+        if (handle.isEmpty() && tag.hasUUID("Target")) {
+            NetData.Profile target = data.profileIfPresent(tag.getUUID("Target"));
+            if (target != null) handle = target.handle;
+        }
+        if (handle.isEmpty()) return;
+        String name = tag.getString("Name");
+        NetData.Profile target = data.byHandle(handle);
+        if (name.isEmpty() && target != null) name = NetData.playerName(target);
         NetData.Profile profile = data.profile(player.getUUID());
         noteHeard(profile, handle, name, true);
         rememberName(profile, handle, name);
         profile.log("blackchannel.log.tag", handle, now(player.getServer()));
         if (!player.getAbilities().instabuild) stack.shrink(1);
         data.setDirty();
-        player.displayClientMessage(Msg.paint(Component.translatable("blackchannel.result.tag_ok", handle, name.isEmpty() ? "?" : name)), true);
+        player.displayClientMessage(Msg.paint(Component.translatable("blackchannel.result.tag_ok", name.isEmpty() ? "?" : name)), true);
         ModNetwork.syncFull(player);
+    }
+
+    public static void migrateIdentityItems(ServerPlayer player) {
+        if (player == null) return;
+        NetData data = NetData.get(player);
+        for (int i = 0; i < player.getInventory().getContainerSize(); i++) {
+            migrateIdentityItem(data, player.getInventory().getItem(i));
+        }
+        for (int i = 0; i < player.getEnderChestInventory().getContainerSize(); i++) {
+            migrateIdentityItem(data, player.getEnderChestInventory().getItem(i));
+        }
+        for (ItemStack stack : Bridges.curios(player)) migrateIdentityItem(data, stack);
+    }
+
+    public static boolean migrateIdentityItem(MinecraftServer server, ItemStack stack) {
+        return server != null && migrateIdentityItem(NetData.get(server), stack);
+    }
+
+    private static boolean migrateIdentityItem(NetData data, ItemStack stack) {
+        if ((!stack.is(ModContent.SAMPLE.get()) && !stack.is(ModContent.TAG.get())) || !stack.hasTag()) return false;
+        CompoundTag tag = stack.getTag();
+        if (tag.contains("Signal")) return false;
+        String handle = tag.getString("Handle");
+        if (handle.isEmpty() && tag.hasUUID("Target")) {
+            NetData.Profile target = data.profileIfPresent(tag.getUUID("Target"));
+            if (target != null) handle = target.handle;
+        }
+        if (handle.isEmpty()) return false;
+        tag.putString("Signal", data.issueSignalSample(handle));
+        tag.remove("Handle");
+        tag.remove("Target");
+        return true;
     }
 
     public static void hearRadar(ServerPlayer viewer, NetData.Profile self) {
         int range = SignalEnv.radarRange(viewer, self);
-        if (range <= 0 || self.airplane || SignalEnv.emp(self, viewer.getServer())) return;
+        if (range <= 0) return;
+        if (Config.RADAR_NEEDS_UPLINK.get() && SignalEnv.link(viewer, self).mode == SignalEnv.Link.Mode.NONE) return;
         ServerLevel level = viewer.serverLevel();
-        if (SignalEnv.jammed(level, viewer.blockPosition()) || SignalEnv.faraday(level, viewer.blockPosition())) return;
         long r2 = (long) range * range;
         NetData data = NetData.get(viewer);
         boolean any = false;
@@ -223,10 +269,10 @@ public final class Ops {
             NetData.Profile op = data.profile(other.getUUID());
             if (!SignalEnv.transmitting(other, op)) continue;
             if (viewer.distanceToSqr(other) > r2) continue;
-            String name = op.vpn > 0 ? "" : op.lastName;
+            String name = NetData.playerName(op);
             if (!noteHeard(self, op.handle, name, false)) continue;
             any = true;
-            viewer.displayClientMessage(Msg.paint(Component.translatable(name.isEmpty() ? "blackchannel.result.net_handle" : "blackchannel.result.net_named", op.handle, name)), true);
+            viewer.displayClientMessage(Msg.paint(Component.translatable("blackchannel.result.net_named", name)), true);
         }
         if (any) {
             data.setDirty();
@@ -271,7 +317,7 @@ public final class Ops {
         self.log("blackchannel.log.body", other.handle, now(reader.getServer()));
         data.setDirty();
         if (alwaysTell || !known) {
-            reader.displayClientMessage(Msg.paint(Component.translatable("blackchannel.result.body_ok", other.handle, other.lastName)), true);
+            reader.displayClientMessage(Msg.paint(Component.translatable("blackchannel.result.body_ok", NetData.playerName(other))), true);
             ModNetwork.syncFull(reader);
         }
     }
@@ -367,11 +413,12 @@ public final class Ops {
     }
 
     private static void tickPlayer(MinecraftServer server, NetData data, ServerPlayer player, long tick) {
+        migrateIdentityItems(player);
         NetData.Profile profile = data.profile(player.getUUID());
         profile.lastName = player.getGameProfile().getName();
         if (!profile.welcomed) {
             profile.welcomed = true;
-            player.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.chat.welcome", profile.handle)));
+            player.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.chat.welcome", NetData.playerName(profile))));
         }
         boolean tx = SignalEnv.transmitting(player, profile);
         if (tx) {
@@ -424,7 +471,8 @@ public final class Ops {
         NetData.Profile other = NetData.get(player).profile(nearest.getUUID());
         if (!SignalEnv.transmitting(nearest, other)) return;
         if (hasSample(player, other.handle)) return;
-        give(player, Devices.sample(other.handle, other.vpn > 0));
+        NetData net = data(player);
+        give(player, Devices.sample(net.issueSignalSample(other.handle), NetData.playerName(other), other.vpn > 0));
         player.displayClientMessage(Msg.paint(Component.translatable("blackchannel.result.sniff")), true);
     }
 
@@ -447,16 +495,14 @@ public final class Ops {
 
     private static void dm(ServerPlayer player, NetData.Profile profile, String arg) {
         int sp = arg.indexOf(' ');
-        String handle = Str.norm(sp < 0 ? arg : arg.substring(0, sp));
+        String requested = sp < 0 ? arg : arg.substring(0, sp);
         String text = Str.clean(sp < 0 ? "" : arg.substring(sp + 1));
-        if (handle.isEmpty() || text.isEmpty()) {
+        NetData.Profile target = target(player, requested);
+        if (target == null || text.isEmpty()) {
             result(player, profile, "blackchannel.result.bad_handle");
             return;
         }
-        if (data(player).byHandle(handle) == null) {
-            result(player, profile, "blackchannel.result.no_target");
-            return;
-        }
+        String handle = target.handle;
         profile.channel = "dm";
         profile.dm = handle;
         if (!radio(player, profile, true)) return;
@@ -470,8 +516,11 @@ public final class Ops {
 
     private static void chan(ServerPlayer player, NetData.Profile profile, String arg) {
         if (arg.startsWith("dm:")) {
-            profile.channel = "dm";
-            profile.dm = Str.norm(arg.substring(3));
+            NetData.Profile target = target(player, arg.substring(3));
+            if (target != null) {
+                profile.channel = "dm";
+                profile.dm = target.handle;
+            }
         } else if ("local".equals(arg) || "darknet".equals(arg)) {
             profile.channel = arg;
         }
@@ -482,12 +531,12 @@ public final class Ops {
     private static void trace(ServerPlayer player, NetData.Profile profile, String arg) {
         if (!gate(player, profile, true, true)) return;
         if (!cd(player, profile, profile.cdTrace)) return;
-        String handle = Str.norm(arg);
-        NetData.Profile target = data(player).byHandle(handle);
+        NetData.Profile target = target(player, arg);
         if (target == null) {
             result(player, profile, "blackchannel.result.no_target");
             return;
         }
+        String handle = target.handle;
         ServerPlayer online = player.getServer().getPlayerList().getPlayer(target.id);
         if (online == null) {
             result(player, profile, "blackchannel.result.no_carrier");
@@ -497,6 +546,11 @@ public final class Ops {
         boolean live = SignalEnv.transmitting(online, target);
         boolean memory = !target.lastDim.isEmpty() && now - target.lastPosTick < Config.MEMORY.get() * 20;
         if (!live && !memory) {
+            result(player, profile, "blackchannel.result.no_carrier");
+            return;
+        }
+        String targetDim = live ? Str.dim(online.level()) : target.lastDim;
+        if (!Str.dim(player.level()).equals(targetDim)) {
             result(player, profile, "blackchannel.result.no_carrier");
             return;
         }
@@ -523,9 +577,10 @@ public final class Ops {
         // Если есть своя вышка — она даёт второй луч удалённо (как по плану «стойка+вышка»).
         NetData.Beam beam = beamFor(profile, handle, player, dim, target, x, z, now);
         dev.blackchannel.data.MatchData mm = dev.blackchannel.data.MatchData.get(player.getServer());
+        String ownCrew = mm.playerCrew.getOrDefault(player.getUUID(), profile.crew == null ? "" : profile.crew);
         BlockPos towerBeamPos = null;
         for (dev.blackchannel.data.MatchData.TowerInfo inf : mm.towerInfos) {
-            if (inf.owner != null && inf.owner.equals(profile.crew) && inf.disabledUntil <= now) { towerBeamPos = inf.pos; break; }
+            if (inf.owner != null && inf.owner.equals(ownCrew) && inf.disabledUntil <= now) { towerBeamPos = inf.pos; break; }
         }
         double mapFactor = Bearings.mapFactor(player.getServer());
         double alpha = Bearings.alpha(target, beam.samples, mapFactor);
@@ -553,6 +608,7 @@ public final class Ops {
             while (profile.beams.size() > 8) profile.beams.remove(0);
         }
 
+        profile.beams.removeIf(old -> now - old.tick > Math.max(1L, Config.MEMORY.get()) * 20L);
         double[] fix = Bearings.bestFix(profile, beam);
         profile.cdTrace = now + Config.TRACE_CD.get() * 20;
         // тариф: +30% каждые 10 мин
@@ -569,10 +625,10 @@ public final class Ops {
             // контракт TRACE засчитывается только за пеленг с результатом
             Contracts.onTrace(player);
             result(player, profile, stale ? "blackchannel.result.trace_stale" : "blackchannel.result.trace_ok",
-                    handle, Str.dimShort(dim), String.valueOf(fx), String.valueOf(y), String.valueOf(fz), String.valueOf(err));
+                    NetData.playerName(target), Str.sector(mm, fx, fz), String.valueOf(err));
             player.playNotifySound(SoundEvents.NOTE_BLOCK_PLING.value(), SoundSource.MASTER, 0.7f, 1.4f);
         } else {
-            result(player, profile, "blackchannel.result.trace_beam", handle,
+            result(player, profile, "blackchannel.result.trace_beam", NetData.playerName(target),
                     String.valueOf(Math.round(beam.angle)), String.valueOf(Math.round(beam.alpha * 2.0)),
                     String.valueOf(beam.samples));
             player.playNotifySound(SoundEvents.NOTE_BLOCK_BASS.value(), SoundSource.MASTER, 0.6f, 1.2f);
@@ -638,7 +694,7 @@ public final class Ops {
         }
         if (!gate(player, profile, true, true)) return;
         if (!cd(player, profile, profile.cdBomb)) return;
-        NetData.Profile target = data(player).byHandle(Str.norm(arg));
+        NetData.Profile target = target(player, arg);
         if (target == null) {
             result(player, profile, "blackchannel.result.no_target");
             return;
@@ -655,7 +711,7 @@ public final class Ops {
         target.bombUntil = now + dur * 20;
         target.toast("blackchannel.spam.1", "");
         profile.cdBomb = now + Config.BOMB_CD.get() * 20;
-        result(player, profile, "blackchannel.result.bomb_ok", target.handle, String.valueOf(dur));
+        result(player, profile, "blackchannel.result.bomb_ok", NetData.playerName(target), String.valueOf(dur));
         if (target.ids) alert(online, player, "blackchannel.chat.ids_bomb");
         else online.displayClientMessage(Msg.paint(Component.translatable("blackchannel.chat.ids_bomb_soft")), true);
     }
@@ -682,7 +738,8 @@ public final class Ops {
         long now = now(player.getServer());
         addIntel(profile, target.handle, Str.dim(op.level()), x, op.blockPosition().getY(), z, err, now, false);
         profile.cdTrace = now + Config.TRACE_CD.get() * 20;
-        result(player, profile, "blackchannel.result.drone_ok", target.handle, String.valueOf(x), String.valueOf(z), String.valueOf(err));
+        result(player, profile, "blackchannel.result.drone_ok", NetData.playerName(target),
+                Str.sector(MatchData.get(player.getServer()), x, z), String.valueOf(err));
         if (target.ids) alert(op, player, "blackchannel.chat.ids_trace");
     }
 
@@ -705,7 +762,7 @@ public final class Ops {
             else profile.crypto -= 24;
         }
         profile.handle = data(player).uniqueHandle(player.getRandom());
-        result(player, profile, "blackchannel.result.wiped", profile.handle);
+        result(player, profile, "blackchannel.result.wiped");
     }
 
     private static void buy(ServerPlayer player, NetData.Profile profile, String id) {
@@ -822,7 +879,8 @@ public final class Ops {
         be.charge = 0;
         be.setChanged();
         NetData.Profile owner = data(player).profile(be.owner);
-        give(player, Devices.sample(owner.handle, false));
+        NetData net = data(player);
+        give(player, Devices.sample(net.issueSignalSample(owner.handle), NetData.playerName(owner), false));
         result(player, profile, "blackchannel.result.hack_ok", owner.handle);
         Contracts.onHack(player, dev.blackchannel.data.MatchData.get(player.getServer()).playerCrew.getOrDefault(be.owner, ""));
         ServerPlayer online = player.getServer().getPlayerList().getPlayer(be.owner);
@@ -919,7 +977,7 @@ public final class Ops {
         NetData.ChatLine line = new NetData.ChatLine();
         line.channel = "darknet";
         line.from = "relay";
-        line.text = "unconfirmed " + x + " " + z;
+        line.text = "unconfirmed sector " + Str.sector(MatchData.get(server), x, z);
         line.tick = tick;
         line.dim = Str.dim(pick.level());
         data.addChat(line);
@@ -1176,7 +1234,7 @@ public final class Ops {
     private static boolean hasSample(ServerPlayer player, String handle) {
         for (int i = 0; i < player.getInventory().getContainerSize(); i++) {
             ItemStack stack = player.getInventory().getItem(i);
-            if (stack.is(ModContent.SAMPLE.get()) && handle.equals(Devices.sampleHandle(stack))) return true;
+            if (stack.is(ModContent.SAMPLE.get()) && handle.equals(Devices.sampleHandle(data(player), stack))) return true;
         }
         return false;
     }
@@ -1185,7 +1243,7 @@ public final class Ops {
         for (int i = 0; i < player.getInventory().getContainerSize(); i++) {
             ItemStack stack = player.getInventory().getItem(i);
             if (!stack.is(ModContent.SAMPLE.get())) continue;
-            if (handle == null || handle.equals(Devices.sampleHandle(stack))) return stack;
+            if (handle == null || handle.equals(Devices.sampleHandle(data(player), stack))) return stack;
         }
         return ItemStack.EMPTY;
     }
@@ -1201,6 +1259,14 @@ public final class Ops {
 
     private static NetData data(ServerPlayer player) {
         return NetData.get(player);
+    }
+
+    private static NetData.Profile target(ServerPlayer player, String input) {
+        String name = input == null ? "" : input.trim();
+        if (name.startsWith("@")) name = name.substring(1);
+        ServerPlayer online = player.getServer().getPlayerList().getPlayerByName(name);
+        if (online != null) return data(player).profile(online.getUUID());
+        return data(player).byNameOrHandle(name);
     }
 
     private static NetData.ChatLine baseLine(ServerPlayer player, NetData.Profile profile, String text) {

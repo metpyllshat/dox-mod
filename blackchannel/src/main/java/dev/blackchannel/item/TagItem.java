@@ -31,9 +31,8 @@ public class TagItem extends Item {
     @Override
     public void appendHoverText(ItemStack stack, @Nullable Level level, List<Component> tooltip, TooltipFlag flag) {
         tooltip.add(Component.translatable("tooltip.blackchannel.dog_tag"));
-        if (!stack.hasTag() || !stack.getTag().contains("Handle")) return;
-        String handle = stack.getTag().getString("Handle");
+        if (!stack.hasTag()) return;
         String name = stack.getTag().getString("Name");
-        tooltip.add(Component.literal(handle + " = " + (name.isEmpty() ? "?" : name)).withStyle(ChatFormatting.GRAY));
+        tooltip.add(Component.literal(name.isEmpty() ? "?" : name).withStyle(ChatFormatting.GRAY));
     }
 }

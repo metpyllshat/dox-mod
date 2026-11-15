@@ -1,5 +1,6 @@
 package dev.blackchannel.data;
 
+import dev.blackchannel.Config;
 import dev.blackchannel.logic.Str;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
@@ -23,6 +24,7 @@ public class NetData extends SavedData {
     public final List<Listing> listings = new ArrayList<>();
     public final List<Strike> strikes = new ArrayList<>();
     public final List<BlockBug> blockBugs = new ArrayList<>();
+    private final Map<String, String> signalSamples = new HashMap<>();
     public int listingSeq = 1;
     public int strikeSeq = 1;
     public long nextRumorTick;
@@ -52,6 +54,13 @@ public class NetData extends SavedData {
         for (int i = 0; i < strikes.size(); i++) data.strikes.add(Strike.load(strikes.getCompound(i)));
         ListTag bugs = tag.getList("blockBugs", Tag.TAG_COMPOUND);
         for (int i = 0; i < bugs.size(); i++) data.blockBugs.add(BlockBug.load(bugs.getCompound(i)));
+        ListTag samples = tag.getList("signalSamples", Tag.TAG_COMPOUND);
+        for (int i = 0; i < samples.size(); i++) {
+            CompoundTag sample = samples.getCompound(i);
+            String id = sample.getString("id");
+            String handle = sample.getString("h");
+            if (!id.isEmpty() && !handle.isEmpty()) data.signalSamples.put(id, handle);
+        }
         data.listingSeq = tag.getInt("listingSeq");
         data.strikeSeq = tag.getInt("strikeSeq");
         data.nextRumorTick = tag.getLong("nextRumor");
@@ -76,6 +85,14 @@ public class NetData extends SavedData {
         ListTag bugs = new ListTag();
         for (BlockBug bug : blockBugs) bugs.add(bug.save());
         tag.put("blockBugs", bugs);
+        ListTag samples = new ListTag();
+        for (var entry : signalSamples.entrySet()) {
+            CompoundTag sample = new CompoundTag();
+            sample.putString("id", entry.getKey());
+            sample.putString("h", entry.getValue());
+            samples.add(sample);
+        }
+        tag.put("signalSamples", samples);
         tag.putInt("listingSeq", listingSeq);
         tag.putInt("strikeSeq", strikeSeq);
         tag.putLong("nextRumor", nextRumorTick);
@@ -122,6 +139,44 @@ public class NetData extends SavedData {
         return profile;
     }
 
+    public Profile profileIfPresent(UUID id) {
+        return id == null ? null : profiles.get(id);
+    }
+
+    public String issueSignalSample(String handle) {
+        if (handle == null || handle.isBlank()) return "";
+        String id;
+        do id = UUID.randomUUID().toString(); while (signalSamples.containsKey(id));
+        signalSamples.put(id, handle);
+        setDirty();
+        return id;
+    }
+
+    public String signalSampleTarget(String id) {
+        return id == null ? "" : signalSamples.getOrDefault(id, "");
+    }
+
+    public void resetMatchState() {
+        for (Profile profile : profiles.values()) {
+            profile.crypto = 0;
+            profile.noise = 0;
+            profile.intel.clear();
+            profile.beams.clear();
+            profile.deanons.clear();
+            profile.heard.clear();
+            profile.logs.clear();
+            profile.cdTrace = profile.cdDeanon = profile.cdSwat = profile.cdBomb = 0L;
+            profile.resultKey = "";
+            profile.resultArgs.clear();
+        }
+        chat.clear();
+        strikes.clear();
+        blockBugs.clear();
+        strikeSeq = 1;
+        nextRumorTick = 0L;
+        setDirty();
+    }
+
     public Profile byHandle(String handle) {
         String key = Str.norm(handle);
         if (key.isEmpty()) return null;
@@ -131,12 +186,48 @@ public class NetData extends SavedData {
         return null;
     }
 
+    /** Resolve user input by Minecraft name while keeping legacy radio ids as save keys. */
+    public Profile byNameOrHandle(String value) {
+        if (value == null || value.isBlank()) return null;
+        String name = value.trim();
+        if (name.startsWith("@")) name = name.substring(1);
+        Profile found = null;
+        for (Profile profile : profiles.values()) {
+            if (profile.lastName == null || !profile.lastName.equalsIgnoreCase(name)) continue;
+            if (found != null && !found.id.equals(profile.id)) return null;
+            found = profile;
+        }
+        return found != null ? found : byHandle(name);
+    }
+
+    public static String playerName(Profile profile) {
+        return profile == null || profile.lastName == null || profile.lastName.isBlank() ? "?" : profile.lastName;
+    }
+
+    /** Convert a hidden legacy radio id to the public Minecraft name sent to the client. */
+    public String displayName(Profile viewer, String handle) {
+        if (handle == null || handle.isBlank()) return "?";
+        Profile target = byHandle(handle);
+        if (target != null) return playerName(target);
+        if (viewer != null) {
+            String remembered = viewer.heard.get(handle);
+            if (remembered != null && !remembered.isBlank()) return remembered;
+            remembered = viewer.deanons.get(handle);
+            if (remembered != null && !remembered.isBlank()) return remembered;
+        }
+        if (handle.matches("(?:[a-z]+-[a-z]+-[0-9]{2}|node-[0-9]+)")) return "?";
+        return handle;
+    }
+
     public String uniqueHandle(RandomSource random) {
         for (int i = 0; i < 40; i++) {
             String handle = Str.rollHandle(random);
-            if (byHandle(handle) == null) return handle;
+            if (byHandle(handle) == null && !signalSamples.containsValue(handle)) return handle;
         }
-        return "node-" + (1000 + random.nextInt(9000));
+        String fallback;
+        do fallback = "node-" + (1000 + random.nextInt(9000));
+        while (byHandle(fallback) != null || signalSamples.containsValue(fallback));
+        return fallback;
     }
 
     public void addChat(ChatLine line) {
@@ -151,7 +242,8 @@ public class NetData extends SavedData {
         for (Profile profile : profiles.values()) {
             profile.bugs.removeIf(b -> b.expireTick < tick);
             while (profile.intel.size() > 12) profile.intel.remove(0);
-            profile.beams.removeIf(beam -> tick - beam.tick > 7200L);
+            long memory = Math.max(1L, Config.MEMORY.get()) * 20L;
+            profile.beams.removeIf(beam -> tick - beam.tick > memory);
             while (profile.beams.size() > 12) profile.beams.remove(0);
             while (profile.logs.size() > 16) profile.logs.remove(0);
         }

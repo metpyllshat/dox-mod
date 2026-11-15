@@ -75,6 +75,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -92,6 +94,9 @@ public final class Minigame {
     private static final Map<UUID, Long> PVP_WARN = new HashMap<>();
     private static final Map<UUID, Long> ALLY_WARN = new HashMap<>();
     private static final Map<String, Long> BEACON_ALERT = new HashMap<>();
+    private static final Map<String, Long> BEACON_PROXIMITY_ALERT = new HashMap<>();
+    private static final Map<String, Set<UUID>> BEACON_INTRUDERS = new HashMap<>();
+    private static final Map<UUID, Long> BEACON_ROCKET_HITS = new HashMap<>();
     /**
      * Множитель лута: база в конфиге рассчитана на 8 игроков и 50 схронов.
      * На больших катках схронов на игрока меньше, поэтому вещи и стаки жирнее.
@@ -159,6 +164,9 @@ public final class Minigame {
         PVP_WARN.clear();
         ALLY_WARN.clear();
         BEACON_ALERT.clear();
+        BEACON_PROXIMITY_ALERT.clear();
+        BEACON_INTRUDERS.clear();
+        BEACON_ROCKET_HITS.clear();
         PENDING_TEAM_MENU.clear();
         DEPLOY.clear();
         LOOT_QUEUE.clear();
@@ -198,6 +206,7 @@ public final class Minigame {
                         .then(Commands.literal("mid").executes(c -> forceStage(c.getSource(), "mid")))
                         .then(Commands.literal("late").executes(c -> forceStage(c.getSource(), "late")))
                         .then(Commands.literal("final").executes(c -> forceStage(c.getSource(), "final"))))
+                .then(Commands.literal("validate").requires(Minigame::op).executes(c -> validate(c.getSource())))
                 .then(Commands.literal("start").requires(Minigame::op).executes(c -> start(c.getSource())))
                 .then(Commands.literal("practice").requires(Minigame::op).executes(c -> practice(c.getSource())))
                 .then(Commands.literal("stop").requires(Minigame::op).executes(c -> stop(c.getSource()))));
@@ -211,6 +220,9 @@ public final class Minigame {
         if (match.active) {
             ServerLevel level = Ops.levelOf(server, match.dim);
             if (level != null) tickMatch(server, match, level);
+        } else if (match.cleanupPending && server.getTickCount() % 20 == 0) {
+            ServerLevel level = Ops.levelOf(server, match.dim);
+            if (level != null) retryCleanup(server, level, match);
         } else if (match.poiCleanupPending && server.getTickCount() % 20 == 0) {
             ServerLevel level = Ops.levelOf(server, match.dim);
             if (level != null) {
@@ -297,7 +309,7 @@ public final class Minigame {
         return stageBar;
     }
 
-    /** Этап катки и обратный отсчёт до следующего: игрок должен видеть, сколько ему осталось до смены лута. */
+    /** Фаза матча и обратный отсчёт; фазы не блокируют оружие, устройства или схроны. */
     private static void updateStageBar(MinecraftServer server, MatchData match, long now) {
         ServerBossEvent bar = stageBar();
         long start = match.matchStartTick;
@@ -350,6 +362,34 @@ public final class Minigame {
         else if (stageEnd == end) stageStart = start + length * 2L / 3L;
         else stageStart = end;
         return Math.max(1L, stageEnd - stageStart);
+    }
+
+    private static long mainDurationTicks() {
+        long total = Config.MATCH_DURATION_MINUTES.get() * 1200L;
+        long finalTicks = Config.FINAL_DURATION_MINUTES.get() * 1200L;
+        return Math.max(1200L, total - finalTicks);
+    }
+
+    private static void scheduleDeadlines(MatchData match, long startTick) {
+        long total = Config.MATCH_DURATION_MINUTES.get() * 1200L;
+        long finalTicks = Config.FINAL_DURATION_MINUTES.get() * 1200L;
+        match.matchStartTick = startTick;
+        match.finalEndTick = startTick + total;
+        match.matchEndTick = Math.max(startTick + 1200L, match.finalEndTick - finalTicks);
+    }
+
+    private static void updatePhase(MatchData match, long now) {
+        int phase;
+        if (match.finalActive || now >= match.matchEndTick) phase = 3;
+        else {
+            long length = Math.max(1L, match.matchEndTick - match.matchStartTick);
+            long elapsed = Math.max(0L, now - match.matchStartTick);
+            phase = elapsed * 3L < length ? 0 : elapsed * 3L < length * 2L ? 1 : 2;
+        }
+        if (phase != match.phase) {
+            match.phase = phase;
+            match.setDirty();
+        }
     }
 
     private static String clock(long seconds) {
@@ -472,11 +512,13 @@ public final class Minigame {
         }
         // Каждую секунду: скорборд и проверка победы
         if (now % 20 == 0) {
+            updatePhase(match, now);
             updateScoreboard(server, match);
             updateStageBar(server, match, now);
             checkVictory(server, match);
             if (!match.active) return;
             Contracts.tick(server, match, now);
+            tickBeaconSecurity(server, match, level, now);
         }
         // Утечки по расписанию из конфига: половина катки — координаты всех игроков,
         // три четверти — координаты всех маяков. Обе с погрешностью, обе видны всем.
@@ -509,8 +551,6 @@ public final class Minigame {
         Towers.tick(server, match, level, now);
         // Узел: терминал в центре перед концом финала, за него дают очки
         tickNode(server, match, level, now);
-        // Смена этапа: открываем следующую волну схронов и пишем об этом в чат
-        updateCacheWave(server, match, now);
         // Аирдропы: первый через airDropFirstMinute, дальше по интервалу
         if (Config.AIRDROP_ENABLED.get() && match.nextAirdropTick > 0L && now >= match.nextAirdropTick) {
             dropAirdrop(server, match, level);
@@ -540,37 +580,27 @@ public final class Minigame {
         }
     }
 
-    /**
-     * 1/3 матча: всем показываем координаты каждого игрока.
-     * Погрешность — 10% стороны карты, то есть при 2500 это ±250 блоков.
-     */
+    /** 1/3 матча: публикуем только грубые сектора игроков, без координат. */
     private static void announcePlayerCoords(MinecraftServer server, MatchData match, ServerLevel level) {
-        int error = Math.max(8, (int) Math.round(Config.LEAK_SCATTER_PERCENT.get() / 100.0 * Math.max(2, match.size)));
-        Component header = Component.translatable("blackchannel.minigame.coords_leak_header", error);
+        Component header = Component.translatable("blackchannel.minigame.coords_leak_header");
         for (ServerPlayer receiver : server.getPlayerList().getPlayers()) {
             receiver.sendSystemMessage(Msg.paint(header));
             receiver.playNotifySound(SoundEvents.NOTE_BLOCK_PLING.value(), SoundSource.MASTER, 0.7f, 0.8f);
         }
-        RandomSource random = level.getRandom();
         for (ServerPlayer target : server.getPlayerList().getPlayers()) {
             UUID id = target.getUUID();
             if (!match.playerCrew.containsKey(id) || match.permanentDead.contains(id)) continue;
             BlockPos at = target.blockPosition();
-            int x = at.getX() + random.nextInt(error * 2 + 1) - error;
-            int z = at.getZ() + random.nextInt(error * 2 + 1) - error;
-            int y = at.getY() + random.nextInt(41) - 20;
             Component line = Component.translatable("blackchannel.minigame.coords_leak",
-                    target.getGameProfile().getName(), x, y, z);
+                    target.getGameProfile().getName(), Str.sector(match, at.getX(), at.getZ()));
             for (ServerPlayer receiver : server.getPlayerList().getPlayers()) {
                 receiver.sendSystemMessage(Msg.paint(line));
             }
         }
     }
 
-    /** Три четверти катки: координаты всех маяков с погрешностью в процентах от стороны карты. */
+    /** Поздняя стадия: публикуем только грубые сектора маяков. */
     private static void announceBeaconCoords(MinecraftServer server, MatchData match, ServerLevel level) {
-        int error = Math.max(10, (int) Math.round(Config.LEAK_SCATTER_PERCENT.get() / 100.0 * Math.max(2, match.size)));
-        RandomSource random = level.getRandom();
         Component header = Component.translatable("blackchannel.minigame.beacon_leak_header");
         for (ServerPlayer receiver : server.getPlayerList().getPlayers()) {
             receiver.sendSystemMessage(Msg.paint(header));
@@ -579,10 +609,8 @@ public final class Minigame {
         for (Map.Entry<String, BlockPos> entry : match.teamBeacons.entrySet()) {
             BlockPos pos = entry.getValue();
             if (pos == null) continue;
-            int bx = pos.getX() + random.nextInt(error * 2 + 1) - error;
-            int bz = pos.getZ() + random.nextInt(error * 2 + 1) - error;
             Component line = Component.translatable("blackchannel.minigame.beacon_coords",
-                    teamLabel(server, entry.getKey()), bx, bz, error);
+                    teamLabel(server, entry.getKey()), Str.sector(match, pos.getX(), pos.getZ()));
             for (ServerPlayer receiver : server.getPlayerList().getPlayers()) {
                 receiver.sendSystemMessage(Msg.paint(line));
             }
@@ -642,25 +670,35 @@ public final class Minigame {
         match.active = false;
         match.finalActive = false;
         match.ended = true;
+        match.cleanupPending = true;
         ServerLevel level = Ops.levelOf(server, match.dim);
+        boolean cleanupOk = level != null;
         if (level != null) {
-            // Маяки отрядов и схроны не должны оставаться в мире после матча
-            removeBeacons(level, match);
-            removeBunkers(level, match);
-            removeCaches(level, match);
+            try { removeBeacons(level, match); }
+            catch (RuntimeException e) { cleanupOk = false; BlackChannelMod.LOGGER.warn("BlackChannel: beacon cleanup failed at match end", e); }
+            try { removeBunkers(level, match); }
+            catch (RuntimeException e) { cleanupOk = false; BlackChannelMod.LOGGER.warn("BlackChannel: bunker cleanup failed at match end", e); }
+            try { removeCaches(level, match); }
+            catch (RuntimeException e) { cleanupOk = false; BlackChannelMod.LOGGER.warn("BlackChannel: cache cleanup failed at match end", e); }
             try { InterestPoints.destroyAll(level, match); }
-            catch (Exception e) { BlackChannelMod.LOGGER.warn("BlackChannel: POI cleanup failed at match end", e); }
+            catch (Exception e) { cleanupOk = false; BlackChannelMod.LOGGER.warn("BlackChannel: POI cleanup failed at match end", e); }
             // вышки связи убираем вместе с катной: раньше их снимала только команда start/stop
-            try { Towers.destroyAll(level, match); } catch (Exception e) { match.towers.clear(); match.towerInfos.clear(); match.towersPlaced = false; }
-            restoreBorder(level, match);
-            restoreKeep(level, match);
+            try { Towers.destroyAll(level, match); }
+            catch (Exception e) { cleanupOk = false; BlackChannelMod.LOGGER.warn("BlackChannel: tower cleanup failed at match end", e); }
+            try { restoreBorder(level, match); restoreKeep(level, match); }
+            catch (RuntimeException e) { cleanupOk = false; BlackChannelMod.LOGGER.warn("BlackChannel: gamerule/border restore failed", e); }
         }
+        match.cleanupPending = !cleanupOk;
         removeTeamNametags(server);
         clearScoreboard(server);
         hideStageBar();
         REVIVE.clear();
         LAST_HIT.clear();
         DEPLOY.clear();
+        BEACON_ALERT.clear();
+        BEACON_PROXIMITY_ALERT.clear();
+        BEACON_INTRUDERS.clear();
+        BEACON_ROCKET_HITS.clear();
         resetChunkWait();
         PVP_WARN.clear();
         ALLY_WARN.clear();
@@ -691,6 +729,7 @@ public final class Minigame {
             player.displayClientMessage(Component.empty(), true);
             player.setForcedPose(null);
             player.setPose(Pose.STANDING);
+            player.setSwimming(false);
             player.noPhysics = false;
             player.removeEffect(MobEffects.BLINDNESS);
             player.removeEffect(MobEffects.INVISIBILITY);
@@ -750,8 +789,8 @@ public final class Minigame {
             MatchData.Stats s = match.stats(entry.getKey());
             NetData.Profile p = netData.profile(entry.getKey());
             s.title = Titles.forProfile(p, s);
-            String handle = p.handle == null || p.handle.isEmpty() ? "?" : p.handle;
-            lines.add(Msg.paint(Component.translatable("blackchannel.minigame.stats_row", handle,
+            String name = NetData.playerName(p);
+            lines.add(Msg.paint(Component.translatable("blackchannel.minigame.stats_row", name,
                     teamLabel(server, entry.getValue()), s.kills, s.deaths, s.traces, s.towers, s.cryptoEarned, s.title)));
         }
         match.setDirty();
@@ -956,16 +995,268 @@ public final class Minigame {
         return Math.max(0L, (until - now + 19L) / 20L);
     }
 
-    /** Своих предупреждаем, что маяк ковыряют: без этого щит выглядит как неуязвимость без причины. */
-    private static void warnBeaconAttack(MinecraftServer server, MatchData match, String crew, long now) {
+    private record BeaconCost(Item item, int count) {}
+
+    static MatchData.BeaconState beaconState(MatchData match, String crew) {
+        MatchData.BeaconState state = match.beaconState(crew);
+        state.tier = Mth.clamp(state.tier, 1, 3);
+        int expectedMax = Config.BEACON_BASE_INTEGRITY.get()
+                + (state.tier - 1) * Config.BEACON_INTEGRITY_PER_TIER.get();
+        if (state.maxIntegrity <= 0) {
+            state.maxIntegrity = expectedMax;
+            if (!state.destroyed && state.integrity <= 0) state.integrity = expectedMax;
+        } else if (state.maxIntegrity != expectedMax) {
+            int delta = expectedMax - state.maxIntegrity;
+            state.maxIntegrity = expectedMax;
+            if (!state.destroyed) state.integrity = Mth.clamp(state.integrity + Math.max(0, delta), 1, expectedMax);
+        }
+        state.integrity = Mth.clamp(state.integrity, 0, Math.max(1, state.maxIntegrity));
+        return state;
+    }
+
+    public static boolean useBeacon(ServerPlayer player, BlockPos pos) {
+        MatchData match = MatchData.get(player.getServer());
+        if (!match.active || !Str.dim(player.serverLevel()).equals(match.dim)) return false;
+        String crew = findBeaconOwner(match, pos);
+        if (crew == null) return false;
+        String playerCrew = match.playerCrew.getOrDefault(player.getUUID(), "");
+        if (!crew.equals(playerCrew)) {
+            player.displayClientMessage(Msg.paint(Component.translatable("blackchannel.result.beacon_not_owner")), true);
+            return true;
+        }
+        MatchData.BeaconState state = beaconState(match, crew);
+        if (state.destroyed) return true;
+        if (player.isShiftKeyDown()) {
+            if (state.tier >= 3) {
+                player.displayClientMessage(Msg.paint(Component.translatable("blackchannel.minigame.beacon_max_tier")), true);
+                return true;
+            }
+            List<? extends String> specs = state.tier == 1 ? Config.BEACON_TIER2_COST.get() : Config.BEACON_TIER3_COST.get();
+            List<BeaconCost> costs = parseBeaconCosts(specs);
+            if (costs.isEmpty() || !hasBeaconCosts(player, costs)) {
+                player.displayClientMessage(Msg.paint(Component.translatable("blackchannel.minigame.beacon_upgrade_missing",
+                        describeBeaconCosts(costs))), true);
+                return true;
+            }
+            consumeBeaconCosts(player, costs);
+            int oldMax = state.maxIntegrity;
+            state.tier++;
+            state.maxIntegrity = Config.BEACON_BASE_INTEGRITY.get()
+                    + (state.tier - 1) * Config.BEACON_INTEGRITY_PER_TIER.get();
+            state.integrity = Math.min(state.maxIntegrity, state.integrity + Math.max(0, state.maxIntegrity - oldMax));
+            match.setDirty();
+            player.getServer().getPlayerList().broadcastSystemMessage(Msg.paint(Component.translatable(
+                    "blackchannel.minigame.beacon_upgraded", colored(crew), state.tier, state.integrity, state.maxIntegrity)), false);
+            player.serverLevel().playSound(null, pos, SoundEvents.BEACON_POWER_SELECT, SoundSource.BLOCKS, 1.5f, 1.0f);
+            return true;
+        }
+        ResourceLocation repairId = ResourceLocation.tryParse(Config.BEACON_REPAIR_ITEM.get());
+        Item repairItem = repairId == null ? null : ForgeRegistries.ITEMS.getValue(repairId);
+        if (repairItem != null && player.getMainHandItem().is(repairItem) && state.integrity < state.maxIntegrity) {
+            long wait = Config.BEACON_REPAIR_COOLDOWN_SECONDS.get() * 20L;
+            long left = Math.max(0L, state.lastDamageTick + wait - player.serverLevel().getGameTime());
+            if (left > 0) {
+                player.displayClientMessage(Msg.paint(Component.translatable("blackchannel.minigame.beacon_repair_wait", (left + 19) / 20)), true);
+                return true;
+            }
+            int count = Config.BEACON_REPAIR_ITEM_COUNT.get();
+            if (!player.getAbilities().instabuild && player.getMainHandItem().getCount() < count) {
+                player.displayClientMessage(Msg.paint(Component.translatable("blackchannel.minigame.beacon_repair_need", count)), true);
+                return true;
+            }
+            if (!player.getAbilities().instabuild) player.getMainHandItem().shrink(count);
+            state.integrity++;
+            match.setDirty();
+            player.serverLevel().playSound(null, pos, SoundEvents.ANVIL_USE, SoundSource.BLOCKS, 0.8f, 1.2f);
+        }
+        player.displayClientMessage(Msg.paint(Component.translatable("blackchannel.minigame.beacon_status",
+                state.tier, state.integrity, state.maxIntegrity)), true);
+        return true;
+    }
+
+    private static List<BeaconCost> parseBeaconCosts(List<? extends String> specs) {
+        if (specs == null) return List.of();
+        Map<Item, Integer> merged = new LinkedHashMap<>();
+        for (String raw : specs) {
+            if (raw == null || raw.isBlank()) return List.of();
+            String[] split = raw.trim().split("\\*", 2);
+            ResourceLocation id = ResourceLocation.tryParse(split[0]);
+            Item item = id == null ? null : ForgeRegistries.ITEMS.getValue(id);
+            int count;
+            try { count = split.length > 1 ? Integer.parseInt(split[1]) : 1; }
+            catch (NumberFormatException ignored) { return List.of(); }
+            if (item == null || item == Items.AIR || count <= 0) return List.of();
+            merged.merge(item, count, Integer::sum);
+        }
+        List<BeaconCost> costs = new ArrayList<>();
+        for (var entry : merged.entrySet()) costs.add(new BeaconCost(entry.getKey(), entry.getValue()));
+        return costs;
+    }
+
+    private static boolean hasBeaconCosts(ServerPlayer player, List<BeaconCost> costs) {
+        if (player.getAbilities().instabuild) return true;
+        for (BeaconCost cost : costs) {
+            int found = 0;
+            for (ItemStack stack : player.getInventory().items) if (stack.is(cost.item())) found += stack.getCount();
+            if (found < cost.count()) return false;
+        }
+        return true;
+    }
+
+    private static void consumeBeaconCosts(ServerPlayer player, List<BeaconCost> costs) {
+        if (player.getAbilities().instabuild) return;
+        for (BeaconCost cost : costs) {
+            int left = cost.count();
+            for (ItemStack stack : player.getInventory().items) {
+                if (!stack.is(cost.item()) || left <= 0) continue;
+                int take = Math.min(left, stack.getCount());
+                stack.shrink(take);
+                left -= take;
+            }
+        }
+    }
+
+    private static String describeBeaconCosts(List<BeaconCost> costs) {
+        if (costs.isEmpty()) return "config";
+        List<String> parts = new ArrayList<>();
+        for (BeaconCost cost : costs) {
+            ResourceLocation id = ForgeRegistries.ITEMS.getKey(cost.item());
+            parts.add((id == null ? "?" : id.toString()) + "×" + cost.count());
+        }
+        return String.join(", ", parts);
+    }
+
+    public static void onBeaconHit(ServerPlayer attacker, BlockPos pos) {
+        if (!attacker.serverLevel().getBlockState(pos).is(ModContent.BEACON.get())) return;
+        MatchData match = MatchData.get(attacker.getServer());
+        if (!match.active || !Str.dim(attacker.serverLevel()).equals(match.dim)) return;
+        if (attacker.isSpectator() || match.permanentDead.contains(attacker.getUUID())
+                || match.downedPlayers.containsKey(attacker.getUUID())) return;
+        String ownerCrew = findBeaconOwner(match, pos);
+        if (ownerCrew == null) return;
+        String attackerCrew = match.playerCrew.getOrDefault(attacker.getUUID(), "");
+        if (attackerCrew.isEmpty() || ownerCrew.equals(attackerCrew)) return;
+        warnBeaconAttack(attacker.getServer(), match, attacker.serverLevel(), ownerCrew, pos, attacker.serverLevel().getGameTime());
+    }
+
+    private static void tickBeaconSecurity(MinecraftServer server, MatchData match, ServerLevel level, long now) {
+        int radius = Config.BEACON_ALERT_RADIUS.get();
+        Set<String> activeCrews = new HashSet<>();
+        for (var entry : new ArrayList<>(match.teamBeacons.entrySet())) {
+            String crew = entry.getKey();
+            BlockPos beacon = entry.getValue();
+            if (beacon == null) continue;
+            activeCrews.add(crew);
+            if (level.isLoaded(beacon) && !level.getBlockState(beacon).is(ModContent.BEACON.get())) {
+                destroyBeacon(server, match, crew, null);
+                continue;
+            }
+            Set<UUID> current = new HashSet<>();
+            int crewRadius = radius + Math.max(0, beaconState(match, crew).tier - 1) * 5;
+            if (crewRadius > 0) {
+                double radiusSq = (double) crewRadius * crewRadius;
+                for (ServerPlayer player : level.players()) {
+                    if (player.isSpectator() || match.permanentDead.contains(player.getUUID()) || match.downedPlayers.containsKey(player.getUUID())) continue;
+                    String playerCrew = match.playerCrew.getOrDefault(player.getUUID(), "");
+                    if (playerCrew.isEmpty() || crew.equals(playerCrew)) continue;
+                    if (player.distanceToSqr(Vec3.atCenterOf(beacon)) <= radiusSq) current.add(player.getUUID());
+                }
+            }
+            Set<UUID> previous = BEACON_INTRUDERS.getOrDefault(crew, Set.of());
+            boolean entered = current.stream().anyMatch(id -> !previous.contains(id));
+            if (entered) {
+                long cooldown = Config.BEACON_ALERT_COOLDOWN_SECONDS.get() * 20L;
+                long last = BEACON_PROXIMITY_ALERT.getOrDefault(crew, Long.MIN_VALUE / 2);
+                if (now - last >= cooldown) {
+                    BEACON_PROXIMITY_ALERT.put(crew, now);
+                    for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+                        if (!crew.equals(match.playerCrew.getOrDefault(player.getUUID(), ""))) continue;
+                        player.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.minigame.beacon_intruder", crewRadius)));
+                        player.playNotifySound(SoundEvents.NOTE_BLOCK_BELL.value(), SoundSource.MASTER, 1.0f, 0.7f);
+                    }
+                }
+            }
+            BEACON_INTRUDERS.put(crew, current);
+        }
+        BEACON_INTRUDERS.keySet().removeIf(crew -> !activeCrews.contains(crew));
+        BEACON_PROXIMITY_ALERT.keySet().removeIf(crew -> !activeCrews.contains(crew));
+        BEACON_ALERT.keySet().removeIf(crew -> !activeCrews.contains(crew));
+    }
+
+    /** Своих предупреждаем сразу при первом ударе или близком взрыве. */
+    private static void warnBeaconAttack(MinecraftServer server, MatchData match, ServerLevel level, String crew, BlockPos pos, long now) {
         Long last = BEACON_ALERT.get(crew);
-        if (last != null && now - last < 600L) return;
+        if (last != null && now - last < 100L) return;
         BEACON_ALERT.put(crew, now);
+        level.playSound(null, pos, SoundEvents.RAID_HORN.value(), SoundSource.BLOCKS, 4.0f, 1.0f);
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
             if (!crew.equals(match.playerCrew.getOrDefault(player.getUUID(), ""))) continue;
             player.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.minigame.beacon_under_attack")));
-            player.playNotifySound(SoundEvents.NOTE_BLOCK_BASS.value(), SoundSource.MASTER, 1.0f, 0.6f);
+            if (player.serverLevel() != level || player.distanceToSqr(Vec3.atCenterOf(pos)) > 32.0 * 32.0) {
+                player.playNotifySound(SoundEvents.RAID_HORN.value(), SoundSource.MASTER, 1.0f, 1.0f);
+            }
         }
+    }
+
+    private static boolean destroyBeacon(MinecraftServer server, MatchData match, String crew, ServerPlayer breaker) {
+        if (crew == null || match.getBeacon(crew) == null) return false;
+        String breakerCrew = breaker == null ? "" : match.playerCrew.getOrDefault(breaker.getUUID(), "");
+        if (breaker != null && crew.equals(breakerCrew)) return false;
+        MatchData.BeaconState state = beaconState(match, crew);
+        state.integrity = 0;
+        state.destroyed = true;
+        match.setBeacon(crew, null);
+        BEACON_INTRUDERS.remove(crew);
+        for (UUID id : new ArrayList<>(match.downedPlayers.keySet())) {
+            if (!crew.equals(match.playerCrew.getOrDefault(id, ""))) continue;
+            ServerPlayer downed = server.getPlayerList().getPlayer(id);
+            if (downed != null) killPermanently(downed, match, crew);
+            else {
+                match.permanentDead.add(id);
+                match.clearDowned(id);
+                REVIVE.remove(id);
+                LAST_HIT.remove(id);
+            }
+        }
+        checkTeamElimination(server, match, crew);
+        if (breaker != null) {
+            int pts = Config.SCORE_BEACON.get();
+            if (pts > 0 && !breakerCrew.isEmpty()) {
+                match.addScore(breakerCrew, pts);
+                breaker.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.minigame.beacon_destroyed", pts, colored(crew))));
+            }
+            server.getPlayerList().broadcastSystemMessage(Msg.paint(Component.translatable(
+                    "blackchannel.minigame.beacon_destroyed_announce", breaker.getGameProfile().getName(), colored(crew))), false);
+        } else {
+            server.getPlayerList().broadcastSystemMessage(Msg.paint(Component.translatable(
+                    "blackchannel.minigame.beacon_destroyed_unknown", colored(crew))), false);
+        }
+        return true;
+    }
+
+    private static boolean damageBeacon(ServerLevel level, MatchData match, String crew, int amount, ServerPlayer attacker) {
+        if (crew == null || amount <= 0 || match.getBeacon(crew) == null) return false;
+        MatchData.BeaconState state = beaconState(match, crew);
+        if (state.destroyed || state.integrity <= 0) return false;
+        state.integrity = Math.max(0, state.integrity - amount);
+        state.lastDamageTick = level.getGameTime();
+        match.setDirty();
+        BlockPos pos = match.getBeacon(crew);
+        warnBeaconAttack(level.getServer(), match, level, crew, pos, level.getGameTime());
+        level.destroyBlockProgress(-Math.abs(crew.hashCode()), pos,
+                Mth.clamp(9 - (state.integrity * 9 / Math.max(1, state.maxIntegrity)), 0, 9));
+        if (state.integrity > 0) {
+            for (ServerPlayer player : level.getServer().getPlayerList().getPlayers()) {
+                if (crew.equals(match.playerCrew.getOrDefault(player.getUUID(), ""))) {
+                    player.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.minigame.beacon_damaged",
+                            state.integrity, state.maxIntegrity)));
+                }
+            }
+            return true;
+        }
+        level.destroyBlockProgress(-Math.abs(crew.hashCode()), pos, -1);
+        level.removeBlock(pos, false);
+        return destroyBeacon(level.getServer(), match, crew, attacker);
     }
 
     /** Взрыв деактивирует уничтоженную кровать; щит маяка в первые минуты блоки защищает. */
@@ -998,9 +1289,60 @@ public final class Minigame {
                                 breaker.getGameProfile().getName(), colored(enemyCrew))), false);
             }
         }
-        if (beaconShieldLeft(match, level.getGameTime()) <= 0) return;
-        for (BlockPos pos : match.teamBeacons.values()) {
-            if (pos != null) event.getAffectedBlocks().remove(pos);
+        long now = level.getGameTime();
+        long shield = beaconShieldLeft(match, now);
+        Vec3 center = event.getExplosion().getPosition();
+        net.minecraft.world.entity.Entity direct = event.getExplosion().getDirectSourceEntity();
+        boolean rocket = isBeaconRocket(direct);
+        boolean freshRocket = rocket && direct != null
+                && BEACON_ROCKET_HITS.getOrDefault(direct.getUUID(), Long.MIN_VALUE / 2) != now;
+        if (freshRocket) BEACON_ROCKET_HITS.put(direct.getUUID(), now);
+        for (var entry : new ArrayList<>(match.teamBeacons.entrySet())) {
+            String crew = entry.getKey();
+            BlockPos pos = entry.getValue();
+            if (pos == null) continue;
+            String breakerCrew = breaker == null ? "" : match.playerCrew.getOrDefault(breaker.getUUID(), "");
+            boolean friendly = breaker != null && crew.equals(breakerCrew);
+            boolean invalidPlayer = breaker != null && (breakerCrew.isEmpty() || breaker.isSpectator()
+                    || match.permanentDead.contains(breaker.getUUID()) || match.downedPlayers.containsKey(breaker.getUUID()));
+            boolean unauthorized = breaker == null || invalidPlayer;
+            if (Vec3.atCenterOf(pos).distanceToSqr(center) <= 64.0 && !friendly && !invalidPlayer) {
+                warnBeaconAttack(level.getServer(), match, level, crew, pos, now);
+            }
+            event.getAffectedBlocks().remove(pos);
+            if (shield <= 0 && !friendly && !unauthorized && freshRocket
+                    && Vec3.atCenterOf(pos).distanceToSqr(center) <= 64.0) {
+                damageBeaconShell(level, pos);
+                damageBeacon(level, match, crew, 1, breaker);
+            }
+        }
+    }
+
+    private static boolean isBeaconRocket(net.minecraft.world.entity.Entity entity) {
+        if (entity == null) return false;
+        ResourceLocation id = ForgeRegistries.ENTITY_TYPES.getKey(entity.getType());
+        if (id == null) return false;
+        String key = id.toString();
+        for (String configured : Config.BEACON_ROCKET_ENTITIES.get()) {
+            if (key.equals(configured == null ? "" : configured.trim())) return true;
+        }
+        return false;
+    }
+
+    private static void damageBeaconShell(ServerLevel level, BlockPos beacon) {
+        List<BlockPos> shell = new ArrayList<>();
+        for (int dx = -3; dx <= 3; dx++) {
+            for (int dy = -1; dy <= 3; dy++) {
+                for (int dz = -3; dz <= 3; dz++) {
+                    BlockPos pos = beacon.offset(dx, dy, dz);
+                    if (level.getBlockState(pos).is(Blocks.STONE_BRICKS)) shell.add(pos);
+                }
+            }
+        }
+        int count = Math.min(shell.size(), 2 + level.getRandom().nextInt(3));
+        for (int i = 0; i < count; i++) {
+            int pick = level.getRandom().nextInt(shell.size());
+            level.removeBlock(shell.remove(pick), false);
         }
     }
 
@@ -1042,11 +1384,33 @@ public final class Minigame {
         // иначе игроки останутся на старом месте
         long started = System.nanoTime();
         if (status == CHUNK_FAIL) level.getChunk(base.x() >> 4, base.z() >> 4);
-        BlockPos feet = dryGround(level, base.x(), base.z(), level.getRandom());
+        MatchData.PendingBase persisted = match.pendingBases.isEmpty() ? null : match.pendingBases.get(0);
+        BlockPos feet;
+        if (persisted != null && persisted.resolved) {
+            feet = new BlockPos(persisted.resolvedX, persisted.resolvedY, persisted.resolvedZ);
+        } else {
+            RandomSource deploymentRandom = RandomSource.create(Mth.getSeed(base.x(), 0, base.z()));
+            feet = dryGround(level, base.x(), base.z(), deploymentRandom);
+            BlockPos existingBeacon = existingDeploymentBeacon(level, feet);
+            if (existingBeacon != null) feet = new BlockPos(existingBeacon.getX(), existingBeacon.getY() + 6, existingBeacon.getZ());
+            if (persisted != null) {
+                persisted.resolved = true;
+                persisted.resolvedX = feet.getX();
+                persisted.resolvedY = feet.getY();
+                persisted.resolvedZ = feet.getZ();
+                match.setDirty();
+            }
+        }
         // Маяк больше не стоит открыто на поверхности: бункер под базой и люк на земле
         Bunker bunker = buildBunker(level, match, feet);
         level.setBlock(bunker.beacon(), ModContent.BEACON.get().defaultBlockState(), 3);
         match.setBeacon(base.crew(), bunker.beacon());
+        MatchData.BeaconState beaconState = match.beaconState(base.crew());
+        beaconState.tier = 1;
+        beaconState.maxIntegrity = Config.BEACON_BASE_INTEGRITY.get();
+        beaconState.integrity = beaconState.maxIntegrity;
+        beaconState.lastDamageTick = 0L;
+        beaconState.destroyed = false;
         String anchorKey = base.crew().startsWith("solo:") ? base.crew() : "crew:" + base.crew();
         BlockPos anchorFeet = solidGround(level, feet, level.getRandom());
         match.anchors.put(anchorKey, MatchData.Drop.at(
@@ -1059,13 +1423,15 @@ public final class Minigame {
             player.setGameMode(net.minecraft.world.level.GameType.SURVIVAL);
             player.setForcedPose(null);
             player.setPose(Pose.STANDING);
+            player.setSwimming(false);
             place(player, level, spot, base.yaw());
             kit(player, match);
-            player.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.minigame.bunker_hint",
-                    bunker.hatch().getX(), bunker.hatch().getY(), bunker.hatch().getZ())));
+            player.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.minigame.bunker_hint")));
         }
         match.setDirty();
         DEPLOY.remove(0);
+        if (!match.pendingBases.isEmpty()) match.pendingBases.remove(0);
+        match.setDirty();
         nextDeployTick = level.getGameTime() + DEPLOY_GAP_TICKS;
         logStep("base " + base.crew() + " at " + feet.toShortString(), started);
         if (DEPLOY.isEmpty() && borderPending) {
@@ -1077,14 +1443,21 @@ public final class Minigame {
             match.pvpFreeUntil = now + Config.PVP_FREE_SECONDS.get() * 20L;
             match.nextAirdropTick = Config.AIRDROP_ENABLED.get()
                     ? now + Config.AIRDROP_FIRST_MINUTE.get() * 1200L : 0L;
-            match.matchEndTick = now + Config.MATCH_DURATION_MINUTES.get() * 1200L;
-            match.finalEndTick = match.matchEndTick + Config.FINAL_DURATION_MINUTES.get() * 1200L;
+            scheduleDeadlines(match, now);
             match.nextEventTick = 0L;
             match.setDirty();
             borderPending = false;
             applyBorder(level, match, true);
             BlackChannelMod.LOGGER.info("BlackChannel: all bases deployed, border applied");
         }
+    }
+
+    private static BlockPos existingDeploymentBeacon(ServerLevel level, BlockPos surface) {
+        for (int dy = -10; dy <= 1; dy++) {
+            BlockPos pos = surface.offset(0, dy, 0);
+            if (level.getBlockState(pos).is(ModContent.BEACON.get())) return pos;
+        }
+        return null;
     }
 
     /** Пишем в лог только заметные по времени шаги: по нему видно, что именно тормозит. */
@@ -1196,7 +1569,11 @@ public final class Minigame {
 
     public static void onServerStarted(MinecraftServer server) {
         MatchData match = MatchData.get(server);
-        if (!match.active) return;
+        if (!match.active) {
+            removeTeamNametags(server);
+            return;
+        }
+        applyTeamNametags(server, match);
         if (match.playerModeVersion < 1) {
             for (UUID id : match.playerCrew.keySet()) {
                 match.playerModes.putIfAbsent(id, net.minecraft.world.level.GameType.SURVIVAL.getId());
@@ -1206,9 +1583,39 @@ public final class Minigame {
         }
         ServerLevel level = Ops.levelOf(server, match.dim);
         if (level == null) return;
-        applyBorder(level, match, false);
+        restoreDeployment(match, level);
+        if (DEPLOY.isEmpty()) applyBorder(level, match, false);
+        else borderPending = true;
         applyKeep(level, match, false);
         Towers.migrateTerminals(level, match);
+    }
+
+    private static void restoreDeployment(MatchData match, ServerLevel level) {
+        DEPLOY.clear();
+        if (match.pendingBases.isEmpty() && match.schemaVersion < 2 && match.active
+                && match.teamBeacons.isEmpty() && !match.towersPlaced
+                && level.getGameTime() - match.matchStartTick < 1200L) {
+            Set<String> crews = new LinkedHashSet<>(match.playerCrew.values());
+            for (String crew : crews) {
+                String key = crew.startsWith("solo:") ? crew : "crew:" + crew;
+                MatchData.Drop anchor = match.anchors.get(key);
+                if (anchor == null) continue;
+                List<UUID> members = new ArrayList<>();
+                for (var entry : match.playerCrew.entrySet()) if (crew.equals(entry.getValue())) members.add(entry.getKey());
+                int bx = (anchor.x & ~15) + 5;
+                int bz = (anchor.z & ~15) + 5;
+                match.pendingBases.add(new MatchData.PendingBase(crew, bx, bz, anchor.yaw, members));
+            }
+        }
+        for (MatchData.PendingBase base : match.pendingBases) {
+            DEPLOY.add(new PendingBase(base.crew, base.x, base.z, base.yaw, new ArrayList<>(base.players)));
+        }
+        match.schemaVersion = 2;
+        if (!DEPLOY.isEmpty()) {
+            nextDeployTick = level.getGameTime();
+            resetChunkWait();
+        }
+        match.setDirty();
     }
 
     /** Загрузка чанка: только запоминаем контейнеры, мир здесь менять нельзя. */
@@ -1247,6 +1654,7 @@ public final class Minigame {
     private static void enterFinal(MinecraftServer server, MatchData match) {
         if (match.finalActive) return;
         match.finalActive = true;
+        match.phase = 3;
         match.setDirty();
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
             player.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.minigame.final_start", Config.FINAL_DURATION_MINUTES.get())));
@@ -1260,11 +1668,7 @@ public final class Minigame {
             REVIVE.remove(id);
             LAST_HIT.remove(id);
             if (player != null) {
-                player.setForcedPose(null);
-                player.setPose(Pose.STANDING);
-                player.noPhysics = false;
-                player.removeEffect(MobEffects.BLINDNESS);
-                player.removeEffect(MobEffects.INVISIBILITY);
+                clearDownedPose(player);
                 player.setGameMode(net.minecraft.world.level.GameType.SPECTATOR);
                 player.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.minigame.permanent_dead")));
             }
@@ -1323,29 +1727,46 @@ public final class Minigame {
             if (stack.isEmpty() || keepsOnDeath(stack)) continue;
             ItemStack copy = stack.copy();
             inv.setItem(i, ItemStack.EMPTY);
-            player.drop(copy, true, false);
+            dropDeathStack(player, copy);
         }
+        for (ItemStack ammo : Bridges.drainSuperbWarfareAmmo(player)) dropDeathStack(player, ammo);
         inv.setChanged();
     }
 
+    private static void dropDeathStack(ServerPlayer player, ItemStack stack) {
+        if (stack == null || stack.isEmpty()) return;
+        net.minecraft.world.entity.item.ItemEntity dropped = player.drop(stack, true, false);
+        if (dropped != null) dropped.setPickUpDelay(Config.DOWNED_DURATION_TICKS.get() + 20);
+    }
+
     private static boolean keepsOnDeath(ItemStack stack) {
-        net.minecraft.world.item.Item item = stack.getItem();
+        Item item = stack.getItem();
         if (item instanceof net.minecraft.world.item.ArmorItem) return true;
         if (item instanceof net.minecraft.world.item.TieredItem) return true;
+        if (item instanceof net.minecraft.world.item.ProjectileWeaponItem) return true;
+        if (item instanceof net.minecraft.world.item.TridentItem) return true;
+        if (item instanceof net.minecraft.world.item.ElytraItem) return true;
         if (item instanceof net.minecraft.world.item.ShieldItem) return true;
-        if (item instanceof net.minecraft.world.item.PotionItem) return false;
-        net.minecraft.resources.ResourceLocation id = net.minecraftforge.registries.ForgeRegistries.ITEMS.getKey(item);
+        ResourceLocation id = ForgeRegistries.ITEMS.getKey(item);
         if (id == null) return false;
-        if (id.getNamespace().equals(dev.blackchannel.BlackChannelMod.MODID)) return true;
-        String path = id.getPath();
-        // Стволы TaCZ и навесное не теряются: это оружие, а не расходник
-        return path.contains("gun") || path.contains("attachment") || path.contains("scope");
+        for (String configured : Config.DEATH_KEEP_ITEMS.get()) {
+            if (id.toString().equals(configured == null ? "" : configured.trim())) return true;
+        }
+        for (String configured : Config.DEATH_KEEP_TAGS.get()) {
+            ResourceLocation tagId = ResourceLocation.tryParse(configured);
+            if (tagId != null && stack.is(net.minecraft.tags.TagKey.create(net.minecraft.core.registries.Registries.ITEM, tagId))) return true;
+        }
+        for (Class<?> type = item.getClass(); type != null; type = type.getSuperclass()) {
+            String name = type.getSimpleName().toLowerCase(java.util.Locale.ROOT);
+            if (name.contains("gunitem") || name.contains("weaponitem") || name.contains("launcheritem")) return true;
+        }
+        return false;
     }
 
     public static void onDeath(LivingDeathEvent event) {
         if (!(event.getEntity() instanceof ServerPlayer victim) || victim.level().isClientSide()) return;
         MatchData match = MatchData.get(victim.getServer());
-        if (!match.active) return;
+        if (!match.active || !match.playerCrew.containsKey(victim.getUUID()) || !Str.dim(victim.level()).equals(match.dim)) return;
         // Если уже downed — просто игнорим (должен быть неуязвим)
         if (match.downedPlayers.containsKey(victim.getUUID())) {
             event.setCanceled(true);
@@ -1393,6 +1814,10 @@ public final class Minigame {
         MatchData.DownedState ds = new MatchData.DownedState();
         ds.downedAtTick = victim.level().getGameTime();
         ds.pos = victim.blockPosition();
+        ds.x = victim.getX();
+        ds.y = victim.getY();
+        ds.z = victim.getZ();
+        ds.yaw = victim.getYRot();
         ds.dim = Str.dim(victim.level());
         ds.respawnPos = respawn;
         ds.respawnKind = kind;
@@ -1408,6 +1833,7 @@ public final class Minigame {
         // а поза плавания как раз кладёт модель на землю.
         victim.setForcedPose(Pose.SWIMMING);
         victim.setPose(Pose.SWIMMING);
+        victim.setSwimming(true);
         victim.addEffect(new MobEffectInstance(MobEffects.BLINDNESS, downedTicks + 40, 1, false, false));
         victim.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.minigame.downed", downedTicks / 20)));
         victim.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.minigame.downed_help", downedTicks / 20)));
@@ -1479,11 +1905,7 @@ public final class Minigame {
         REVIVE.remove(player.getUUID());
         LAST_HIT.remove(player.getUUID());
         player.setHealth(player.getMaxHealth());
-        player.setForcedPose(null);
-        player.setPose(Pose.STANDING);
-        player.noPhysics = false;
-        player.removeEffect(MobEffects.BLINDNESS);
-        player.removeEffect(MobEffects.INVISIBILITY);
+        clearDownedPose(player);
         player.setGameMode(net.minecraft.world.level.GameType.SPECTATOR);
         player.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.minigame.permanent_dead")));
         player.getServer().getPlayerList().broadcastSystemMessage(Msg.paint(
@@ -1494,11 +1916,7 @@ public final class Minigame {
     /** Возврат на кровать или маяк после ранения. */
     private static void respawnTo(ServerPlayer player, MatchData match, MatchData.DownedState ds) {
         ServerLevel level = Ops.levelOf(player.getServer(), match.dim);
-        player.setForcedPose(null);
-        player.setPose(Pose.STANDING);
-        player.noPhysics = false;
-        player.removeEffect(MobEffects.BLINDNESS);
-        player.removeEffect(MobEffects.INVISIBILITY);
+        clearDownedPose(player);
         player.setHealth(player.getMaxHealth());
         player.getFoodData().setFoodLevel(20);
         player.getFoodData().setSaturation(5.0f);
@@ -1547,6 +1965,7 @@ public final class Minigame {
             if (event.getSource().getEntity() instanceof ServerPlayer other && other != victim) Ops.learnHit(victim, other);
             return;
         }
+        if (!match.playerCrew.containsKey(victim.getUUID()) || !Str.dim(victim.level()).equals(match.dim)) return;
         // Раненый и погибший не получают урон вообще
         if (match.downedPlayers.containsKey(victim.getUUID()) || match.permanentDead.contains(victim.getUUID())) {
             event.setCanceled(true);
@@ -1583,6 +2002,11 @@ public final class Minigame {
         if (!match.active) return;
         MatchData.DownedState ds = match.getDowned(player.getUUID());
         if (ds == null) return;
+        if (ds.dim != null && !ds.dim.equals(Str.dim(player.level()))) {
+            ServerLevel downedLevel = Ops.levelOf(player.getServer(), ds.dim);
+            if (downedLevel != null) player.teleportTo(downedLevel, ds.x, ds.y, ds.z, ds.yaw, 0f);
+            return;
+        }
         // Раненый лежит: ни ходить, ни прыгать, ни взаимодействовать
         freezeDowned(player, ds);
         long now = player.level().getGameTime();
@@ -1607,6 +2031,7 @@ public final class Minigame {
         }
         long duration = Config.DOWNED_DURATION_TICKS.get();
         if (now >= ds.downedAtTick + duration) {
+            REVIVE.remove(player.getUUID());
             match.clearDowned(player.getUUID());
             respawnTo(player, match, ds);
             match.setDirty();
@@ -1618,7 +2043,8 @@ public final class Minigame {
             ServerPlayer doctor = player.getServer().getPlayerList().getPlayer(attempt.doctor());
             String patientCrew = match.playerCrew.getOrDefault(player.getUUID(), "");
             boolean valid = doctor != null && doctor.serverLevel() == player.serverLevel()
-                    && !doctor.isDeadOrDying() && !isDowned(doctor)
+                    && !doctor.isDeadOrDying() && !doctor.isSpectator() && !isDowned(doctor)
+                    && !match.permanentDead.contains(doctor.getUUID()) && doctor.hasLineOfSight(player)
                     && patientCrew.equals(match.playerCrew.getOrDefault(doctor.getUUID(), ""))
                     && doctor.distanceToSqr(player) <= 4.0;
             if (!valid) {
@@ -1629,9 +2055,8 @@ public final class Minigame {
         if (attempt != null && now >= attempt.until()) {
             REVIVE.remove(player.getUUID());
             match.clearDowned(player.getUUID());
-            match.reviveUsed.add(player.getUUID());
             // Встаёт там, где лежал, без переноса на базу
-            reviveInPlace(player);
+            reviveInPlace(player, false);
             player.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.minigame.revived")));
             player.getServer().getPlayerList().broadcastSystemMessage(Msg.paint(
                     Component.translatable("blackchannel.minigame.revived_announce", player.getGameProfile().getName())), false);
@@ -1641,37 +2066,43 @@ public final class Minigame {
 
     /** Лежит на месте, не двигается и не взаимодействует с миром. */
     private static void freezeDowned(ServerPlayer player, MatchData.DownedState ds) {
-        // ForcedPose SLEEPING выглядит как лежание на боку, SWIMMING как ползущий — SLEEPING ближе к трупу
-        if (player.getForcedPose() != Pose.SLEEPING) player.setForcedPose(Pose.SLEEPING);
-        if (player.getPose() != Pose.SLEEPING) player.setPose(Pose.SLEEPING);
+        if (player.getForcedPose() != Pose.SWIMMING) player.setForcedPose(Pose.SWIMMING);
+        if (player.getPose() != Pose.SWIMMING) player.setPose(Pose.SWIMMING);
+        player.setSwimming(true);
         player.setDeltaMovement(Vec3.ZERO);
         player.setSprinting(false);
-        player.noPhysics = true;
+        player.noPhysics = false;
         if (ds.pos == null || ds.dim == null || !ds.dim.equals(Str.dim(player.level()))) return;
-        BlockPos p = ds.pos;
-        double dx = player.getX() - (p.getX() + 0.5D);
-        double dz = player.getZ() - (p.getZ() + 0.5D);
-        double dy = player.getY() - p.getY();
+        double dx = player.getX() - ds.x;
+        double dz = player.getZ() - ds.z;
+        double dy = player.getY() - ds.y;
         if (dx * dx + dz * dz > 0.0016D || Math.abs(dy) > 0.5D) {
-            player.teleportTo(player.serverLevel(), p.getX() + 0.5D, p.getY(), p.getZ() + 0.5D, player.getYRot(), player.getXRot());
+            player.teleportTo(player.serverLevel(), ds.x, ds.y, ds.z, ds.yaw, 0f);
             player.setDeltaMovement(Vec3.ZERO);
             player.fallDistance = 0f;
         }
     }
 
     /** Воскрешение другом: встаёт на том же месте. */
-    private static void reviveInPlace(ServerPlayer player) {
-        player.setForcedPose(null);
-        player.setPose(Pose.STANDING);
-        player.noPhysics = false;
-        player.removeEffect(MobEffects.BLINDNESS);
-        player.removeEffect(MobEffects.INVISIBILITY);
-        player.setHealth(player.getMaxHealth());
-        player.getFoodData().setFoodLevel(20);
-        player.getFoodData().setSaturation(5.0f);
+    private static void reviveInPlace(ServerPlayer player, boolean fullHealth) {
+        clearDownedPose(player);
+        player.setHealth(fullHealth ? player.getMaxHealth() : 1.0f);
+        if (fullHealth) {
+            player.getFoodData().setFoodLevel(20);
+            player.getFoodData().setSaturation(5.0f);
+        }
         player.setGameMode(net.minecraft.world.level.GameType.SURVIVAL);
         player.setDeltaMovement(Vec3.ZERO);
         protect(player, player.level().getGameTime() + 100L);
+    }
+
+    private static void clearDownedPose(ServerPlayer player) {
+        player.setForcedPose(null);
+        player.setPose(Pose.STANDING);
+        player.setSwimming(false);
+        player.noPhysics = false;
+        player.removeEffect(MobEffects.BLINDNESS);
+        player.removeEffect(MobEffects.INVISIBILITY);
     }
 
     /**
@@ -1682,20 +2113,21 @@ public final class Minigame {
         MatchData match = MatchData.get(patient.getServer());
         if (match == null || !match.active) return false;
         if (!match.downedPlayers.containsKey(patient.getUUID())) return false;
-        if (match.reviveUsed.contains(patient.getUUID()) || doctor == null || doctor.isDeadOrDying()
-                || isDowned(doctor) || doctor.serverLevel() != patient.serverLevel()) return false;
+        if (doctor == null || doctor.isDeadOrDying() || doctor.serverLevel() != patient.serverLevel()) return false;
+        if (match.finalActive) return false;
+        MatchData.DownedState state = match.getDowned(patient.getUUID());
+        if (state == null || patient.level().getGameTime() >= state.downedAtTick + Config.DOWNED_DURATION_TICKS.get()) return false;
         if (doctor != patient) {
+            if (isDowned(doctor) || doctor.isSpectator() || match.permanentDead.contains(doctor.getUUID())) return false;
             String patientCrew = match.playerCrew.getOrDefault(patient.getUUID(), "");
             String doctorCrew = match.playerCrew.getOrDefault(doctor.getUUID(), "");
             if (patientCrew.isEmpty() || !patientCrew.equals(doctorCrew)
                     || doctor.distanceToSqr(patient) > 9.0 || !doctor.hasLineOfSight(patient)) return false;
         }
-        if (match.finalActive && match.finalEndTick - patient.level().getGameTime() < 200L) return false;
-        if (!Devices.consume(doctor, ModContent.DEFIB.get(), 1)) return false;
+        if (!consumeHeldDefib(doctor)) return false;
         REVIVE.remove(patient.getUUID());
         match.clearDowned(patient.getUUID());
-        match.reviveUsed.add(patient.getUUID());
-        reviveInPlace(patient);
+        reviveInPlace(patient, true);
         patient.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.minigame.defib_target",
                 doctor.getGameProfile().getName())));
         doctor.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.minigame.defib_used",
@@ -1713,7 +2145,18 @@ public final class Minigame {
     }
 
     public static boolean holdsDefib(ServerPlayer player) {
-        return Devices.count(player, ModContent.DEFIB.get()) > 0;
+        return player != null && (player.getMainHandItem().is(ModContent.DEFIB.get())
+                || player.getOffhandItem().is(ModContent.DEFIB.get()));
+    }
+
+    private static boolean consumeHeldDefib(ServerPlayer player) {
+        if (player == null) return false;
+        if (player.getAbilities().instabuild) return holdsDefib(player);
+        ItemStack stack = player.getMainHandItem().is(ModContent.DEFIB.get())
+                ? player.getMainHandItem() : player.getOffhandItem();
+        if (!stack.is(ModContent.DEFIB.get())) return false;
+        stack.shrink(1);
+        return true;
     }
 
     /** Игрок сейчас лежит раненым. */
@@ -1806,10 +2249,27 @@ public final class Minigame {
         MatchData match = MatchData.get(player.getServer());
         player.setForcedPose(null);
         player.setPose(Pose.STANDING);
+        player.setSwimming(false);
         if (!match.active) return;
         // Если permanently dead — сразу в наблюдатели
         if (match.permanentDead.contains(player.getUUID())) {
             player.setGameMode(net.minecraft.world.level.GameType.SPECTATOR);
+            return;
+        }
+        MatchData.DownedState downed = match.getDowned(player.getUUID());
+        if (downed != null) {
+            String crew = match.playerCrew.getOrDefault(player.getUUID(), "");
+            ServerLevel level = Ops.levelOf(player.getServer(), match.dim);
+            boolean expired = player.serverLevel().getGameTime() >= downed.downedAtTick + Config.DOWNED_DURATION_TICKS.get();
+            if (match.finalActive || !beaconValid(level, match, match.getBeacon(crew))) {
+                killPermanently(player, match, crew);
+            } else if (expired) {
+                match.clearDowned(player.getUUID());
+                respawnTo(player, match, downed);
+            } else {
+                player.setGameMode(net.minecraft.world.level.GameType.SURVIVAL);
+                freezeDowned(player, downed);
+            }
             return;
         }
         protect(player, player.serverLevel().getGameTime() + 160L);
@@ -1859,8 +2319,8 @@ public final class Minigame {
             }
             match.playerCrew.put(player.getUUID(), desired);
             match.playerColorIdx.put(player.getUUID(), match.teamColorIdx.getOrDefault(desired, 0));
-            applyTeamNametags(player.getServer(), match);
         }
+        applyTeamNametags(player.getServer(), match);
         boolean deploymentPending = DEPLOY.stream().anyMatch(base -> base.players().contains(player.getUUID()));
         if (deploymentPending && !match.drops.containsKey(player.getUUID())) {
             player.setGameMode(net.minecraft.world.level.GameType.ADVENTURE);
@@ -1891,14 +2351,10 @@ public final class Minigame {
         String playerCrew = match.playerCrew.getOrDefault(player.getUUID(), "");
         String targetCrew = match.playerCrew.getOrDefault(target.getUUID(), "");
         if (playerCrew.isEmpty() || !playerCrew.equals(targetCrew)) return;
-        // Дефибриллятор: поднимает сразу, без пяти секунд
-        if (holdsDefib(player) && !match.reviveUsed.contains(target.getUUID()) && player.distanceToSqr(target) <= 9.0) {
-            defib(target, player);
-            return;
-        }
-        // Проверяем: уже использовал воскрешение?
-        if (match.reviveUsed.contains(target.getUUID())) {
-            player.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.minigame.revive_already")));
+        // Дефибриллятор поднимает мгновенно и полностью; при неудаче остаётся обычное поднятие.
+        if (holdsDefib(player) && player.distanceToSqr(target) <= 9.0 && defib(target, player)) {
+            event.setCanceled(true);
+            event.setCancellationResult(net.minecraft.world.InteractionResult.SUCCESS);
             return;
         }
         // Проверяем дистанцию
@@ -1910,6 +2366,8 @@ public final class Minigame {
         REVIVE.put(target.getUUID(), new ReviveAttempt(player.getUUID(), player.level().getGameTime() + standTime));
         player.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.minigame.revive_stand", Config.REVIVE_STAND_SECONDS.get())));
         target.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.minigame.revive_stand_target", player.getGameProfile().getName(), Config.REVIVE_STAND_SECONDS.get())));
+        event.setCanceled(true);
+        event.setCancellationResult(net.minecraft.world.InteractionResult.SUCCESS);
     }
 
     public static void onUseBlock(PlayerInteractEvent.RightClickBlock event) {
@@ -1973,6 +2431,12 @@ public final class Minigame {
         if (block == ModContent.BEACON.get()) {
             String crew = match.playerCrew.getOrDefault(player.getUUID(), "");
             if (!crew.isEmpty()) {
+                MatchData.BeaconState state = beaconState(match, crew);
+                if (state.destroyed) {
+                    event.setCanceled(true);
+                    player.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.minigame.beacon_destroyed_no_replace")));
+                    return;
+                }
                 BlockPos existing = match.teamBeacons.get(crew);
                 if (existing != null && level.getBlockState(existing).is(ModContent.BEACON.get())) {
                     event.setCanceled(true);
@@ -1980,6 +2444,7 @@ public final class Minigame {
                     return;
                 }
                 match.setBeacon(crew, event.getPos());
+                state.integrity = state.maxIntegrity;
                 player.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.minigame.beacon_placed", crew)));
                 level.getServer().getPlayerList().broadcastSystemMessage(Msg.paint(
                         Component.translatable("blackchannel.minigame.beacon_placed_announce",
@@ -2026,6 +2491,11 @@ public final class Minigame {
             String beaconCrew = findBeaconOwner(match, pos);
             if (beaconCrew != null) {
                 String breakerCrew = match.playerCrew.getOrDefault(breaker.getUUID(), "");
+                if (breakerCrew.isEmpty() || breaker.isSpectator() || match.permanentDead.contains(breaker.getUUID())
+                        || match.downedPlayers.containsKey(breaker.getUUID())) {
+                    event.setCanceled(true);
+                    return;
+                }
                 if (!breakerCrew.equals(beaconCrew)) {
                     // Первые beaconShieldSeconds секунд маяк не ломается: он ещё в бункере, но щит честнее
                     long shieldLeft = beaconShieldLeft(match, level.getGameTime());
@@ -2033,18 +2503,11 @@ public final class Minigame {
                         event.setCanceled(true);
                         breaker.sendSystemMessage(Msg.paint(Component.translatable(
                                 "blackchannel.minigame.beacon_shield_left", shieldLeft)));
-                        warnBeaconAttack(level.getServer(), match, beaconCrew, level.getGameTime());
+                        warnBeaconAttack(level.getServer(), match, level, beaconCrew, pos, level.getGameTime());
                         return;
                     }
-                    match.setBeacon(beaconCrew, null);
-                    int pts = Config.SCORE_BEACON.get();
-                    if (pts > 0) {
-                        match.addScore(breakerCrew, pts);
-                        breaker.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.minigame.beacon_destroyed", pts, colored(beaconCrew))));
-                    }
-                    level.getServer().getPlayerList().broadcastSystemMessage(Msg.paint(
-                            Component.translatable("blackchannel.minigame.beacon_destroyed_announce",
-                                    breaker.getGameProfile().getName(), colored(beaconCrew))), false);
+                    event.setCanceled(true);
+                    damageBeacon(level, match, beaconCrew, 1, breaker);
                 } else {
                     // Нельзя сломать свой маяк
                     event.setCanceled(true);
@@ -2140,7 +2603,9 @@ public final class Minigame {
                 level.setBlock(pos, Blocks.AIR.defaultBlockState(), 3);
             }
         }
-        match.teamBeacons.clear();
+        if (!match.cleanupPending) match.teamBeacons.clear();
+        match.beaconStates.clear();
+        match.sectorIntel.clear();
     }
 
     private static List<UUID> findBedOwners(ServerLevel level, MatchData match, BlockPos foot) {
@@ -2235,7 +2700,7 @@ public final class Minigame {
         ServerLevel level = Ops.levelOf(server, match.dim);
         if (level == null) return 0;
         long now = level.getGameTime();
-        long duration = Config.MATCH_DURATION_MINUTES.get() * 1200L;
+        long duration = mainDurationTicks();
         long finalDuration = Config.FINAL_DURATION_MINUTES.get() * 1200L;
         long elapsed;
         int wave;
@@ -2249,7 +2714,7 @@ public final class Minigame {
         match.matchStartTick = now - elapsed;
         match.matchEndTick = match.matchStartTick + duration;
         match.finalEndTick = match.matchEndTick + finalDuration;
-        match.cacheWave = wave;
+        match.phase = stage.equals("final") ? 3 : wave;
         nextCacheTick = now;
         match.pvpFreeUntil = stage.equals("early")
                 ? now + Config.PVP_FREE_SECONDS.get() * 20L : now;
@@ -2375,6 +2840,38 @@ public final class Minigame {
         return 1;
     }
 
+    private static int validate(CommandSourceStack source) {
+        MinecraftServer server = source.getServer();
+        MatchData match = MatchData.get(server);
+        List<String> issues = new ArrayList<>();
+        if (!match.centerSet) issues.add("center is not configured");
+        if (match.cleanupPending) issues.add("previous arena cleanup is pending");
+        if (match.size < 256) issues.add("map size is below 256");
+        if (Config.MATCH_DURATION_MINUTES.get() < 120 || Config.MATCH_DURATION_MINUTES.get() > 150) {
+            issues.add("match duration must be 120..150 minutes");
+        }
+        ServerLevel level = Ops.levelOf(server, match.dim);
+        if (level == null) issues.add("match dimension is unavailable: " + match.dim);
+        if (match.active) {
+            if (match.playerCrew.isEmpty()) issues.add("active match has no participants");
+            if (!match.pendingBases.isEmpty() && DEPLOY.isEmpty()) issues.add("persisted deployment queue is not restored");
+            for (var entry : match.teamBeacons.entrySet()) {
+                MatchData.BeaconState state = beaconState(match, entry.getKey());
+                if (state.destroyed || state.integrity <= 0) issues.add("live beacon has invalid integrity: " + entry.getKey());
+                if (level != null && level.isLoaded(entry.getValue()) && !level.getBlockState(entry.getValue()).is(ModContent.BEACON.get())) {
+                    issues.add("beacon block is missing: " + entry.getKey());
+                }
+            }
+        }
+        if (issues.isEmpty()) {
+            source.sendSuccess(() -> Msg.paint(Component.translatable("blackchannel.minigame.validation_ok")), false);
+            return 1;
+        }
+        source.sendFailure(Msg.paint(Component.translatable("blackchannel.minigame.validation_failed", issues.size())));
+        for (String issue : issues) source.sendFailure(Component.literal("- " + issue).withStyle(ChatFormatting.RED));
+        return 0;
+    }
+
     private static int start(CommandSourceStack source) {
         MinecraftServer server = source.getServer();
         MatchData match = MatchData.get(server);
@@ -2391,8 +2888,36 @@ public final class Minigame {
             source.sendFailure(Msg.paint(Component.translatable("blackchannel.minigame.no_level")));
             return 0;
         }
-        // Каждая катка с чистого листа: новые позывные, пустые кошельки, никаких старых следов.
+        if (match.cleanupPending) {
+            source.sendFailure(Msg.paint(Component.translatable("blackchannel.minigame.cleanup_pending")));
+            return 0;
+        }
+        if (server.getPlayerList().getPlayers().isEmpty()) {
+            source.sendFailure(Msg.paint(Component.translatable("blackchannel.minigame.no_players")));
+            return 0;
+        }
+        try {
+            Towers.destroyAll(level, match);
+            InterestPoints.destroyAll(level, match);
+            removeBeacons(level, match);
+            removeBunkers(level, match);
+            removeCaches(level, match);
+            restoreBorder(level, match);
+            restoreKeep(level, match);
+        } catch (RuntimeException error) {
+            match.cleanupPending = true;
+            match.setDirty();
+            BlackChannelMod.LOGGER.warn("BlackChannel: preflight cleanup failed; start aborted", error);
+            source.sendFailure(Msg.paint(Component.translatable("blackchannel.minigame.cleanup_pending")));
+            return 0;
+        }
+        match.cleanupPending = false;
+        // Каждая катка с чистого листа; скрытый signal id остаётся стабильным для escrow/sample ссылок.
         NetData netData = NetData.get(server);
+        netData.resetMatchState();
+        TrapData traps = TrapData.get(server);
+        traps.traps.clear();
+        traps.setDirty();
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
             NetData.Profile prof = netData.profile(player.getUUID());
             prof.crypto = 0;
@@ -2404,7 +2929,6 @@ public final class Minigame {
             prof.cdDeanon = 0;
             prof.cdSwat = 0;
             prof.cdBomb = 0;
-            prof.handle = netData.uniqueHandle(player.getRandom());
         }
         Map<String, List<ServerPlayer>> groups = new java.util.LinkedHashMap<>();
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
@@ -2443,6 +2967,11 @@ public final class Minigame {
         List<int[]> spots = plan.spots();
         RandomSource random = level.getRandom();
         DEPLOY.clear();
+        match.pendingBases.clear();
+        BEACON_ALERT.clear();
+        BEACON_PROXIMITY_ALERT.clear();
+        BEACON_INTRUDERS.clear();
+        BEACON_ROCKET_HITS.clear();
         resetChunkWait();
         PVP_WARN.clear();
         ALLY_WARN.clear();
@@ -2474,6 +3003,7 @@ public final class Minigame {
                 player.setGameMode(net.minecraft.world.level.GameType.ADVENTURE);
                 player.setForcedPose(null);
                 player.setPose(Pose.STANDING);
+                player.setSwimming(false);
                 player.addEffect(new MobEffectInstance(MobEffects.BLINDNESS, 20 * 30, 0, false, false, false));
                 player.addEffect(new MobEffectInstance(MobEffects.MOVEMENT_SLOWDOWN, 20 * 30, 10, false, false, false));
                 player.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.minigame.started_you", teamLabel(server, code), gap)));
@@ -2485,28 +3015,26 @@ public final class Minigame {
             int bx = (spot[0] & ~15) + 5;
             int bz = (spot[1] & ~15) + 5;
             DEPLOY.add(new PendingBase(code, bx, bz, yaw, members));
+            match.pendingBases.add(new MatchData.PendingBase(code, bx, bz, yaw, members));
         }
         applyKeep(level, match, true);
         long startTick = level.getGameTime();
         match.matchStartTick = startTick;
         match.playersLeaked = false;
         match.beaconsLeaked = false;
-        // Вышки прошлой катки: снести из мира и забыть (раньше блоки оставались, если катка не была активна)
-        try { Towers.destroyAll(level, match); } catch (Exception e) { match.towers.clear(); match.towerInfos.clear(); match.towersPlaced = false; }
-        try { InterestPoints.destroyAll(level, match); }
-        catch (Exception e) { BlackChannelMod.LOGGER.warn("BlackChannel: stale POI cleanup failed before match start", e); }
         match.nodeActive = false;
         match.nextEventTick = 0L;
         match.silenceUntil = 0L;
         match.teamBeacons.clear();
+        match.beaconStates.clear();
+        match.sectorIntel.clear();
         match.pvpFreeUntil = startTick + Config.PVP_FREE_SECONDS.get() * 20L;
         match.nextAirdropTick = Config.AIRDROP_ENABLED.get()
                 ? startTick + Config.AIRDROP_FIRST_MINUTE.get() * 1200L
                 : 0L;
-        long matchDuration = Config.MATCH_DURATION_MINUTES.get() * 60L * 20L;
-        long finalDuration = Config.FINAL_DURATION_MINUTES.get() * 60L * 20L;
-        match.matchEndTick = startTick + matchDuration;
-        match.finalEndTick = match.matchEndTick + finalDuration;
+        scheduleDeadlines(match, startTick);
+        match.phase = 0;
+        match.schemaVersion = 2;
         match.finalActive = false;
         match.ended = false;
         match.active = true;
@@ -2518,7 +3046,7 @@ public final class Minigame {
         announceMatchStart(server, match);
         prepareCaches(level, match);
         computeLootScale(match, server.getPlayerList().getPlayerCount());
-        int firstWave = match.cacheMarks == null || match.cacheMarks.length != 3 ? match.cacheTotal : match.cacheMarks[0];
+        int firstWave = match.cacheTotal;
         source.sendSuccess(() -> Msg.paint(Component.translatable("blackchannel.minigame.caches_prep",
                 firstWave, match.cacheTotal)), true);
         return 1;
@@ -2558,6 +3086,18 @@ public final class Minigame {
         }
         ServerLevel level = Ops.levelOf(source.getServer(), match.dim);
         match.active = false;
+        if (level == null) {
+            match.cleanupPending = true;
+            match.setDirty();
+            removeTeamNametags(source.getServer());
+            clearScoreboard(source.getServer());
+            hideStageBar();
+            source.sendSuccess(() -> Msg.paint(Component.translatable("blackchannel.minigame.cleanup_deferred")), true);
+            return 1;
+        }
+        boolean cleanupOk = true;
+        match.cleanupPending = true;
+        match.setDirty();
         match.pvpFreeUntil = 0;
         match.spread = 0;
         DEPLOY.clear();
@@ -2572,21 +3112,25 @@ public final class Minigame {
         POI_LOOT_QUEUE.clear();
         match.matchEndTick = 0;
         match.finalEndTick = 0;
+        match.phase = 0;
+        match.pendingBases.clear();
         match.nextAirdropTick = 0;
         match.nodeActive = false;
         match.silenceUntil = 0L;
         match.nextEventTick = 0L;
         // Вышки прошлой катки: снести из мира и забыть (раньше блоки оставались, если катка не была активна)
-        try { Towers.destroyAll(level, match); } catch (Exception e) { match.towers.clear(); match.towerInfos.clear(); match.towersPlaced = false; }
+        try { Towers.destroyAll(level, match); }
+        catch (Exception e) {
+            BlackChannelMod.LOGGER.warn("BlackChannel: tower cleanup deferred", e);
+            cleanupOk = false;
+        }
         if (level != null) {
             try { InterestPoints.destroyAll(level, match); }
-            catch (Exception e) { BlackChannelMod.LOGGER.warn("BlackChannel: POI cleanup failed on stop", e); }
+            catch (Exception e) { cleanupOk = false; BlackChannelMod.LOGGER.warn("BlackChannel: POI cleanup failed on stop", e); }
         } else if (!match.pois.isEmpty()) {
             match.poiCleanupPending = true;
         }
         match.finalActive = false;
-        match.drops.clear();
-        match.anchors.clear();
         match.kitted.clear();
         match.teamScores.clear();
         match.bedPositions.clear();
@@ -2601,16 +3145,26 @@ public final class Minigame {
         LAST_HIT.clear();
         // Маяки убираем, пока карта teamBeacons ещё не очищена
         if (level != null) {
-            removeBeacons(level, match);
-            removeBunkers(level, match);
-            removeCaches(level, match);
-            restoreBorder(level, match);
-            restoreKeep(level, match);
+            try { removeBeacons(level, match); }
+            catch (RuntimeException e) { cleanupOk = false; BlackChannelMod.LOGGER.warn("BlackChannel: beacon cleanup deferred on stop", e); }
+            try { removeBunkers(level, match); }
+            catch (RuntimeException e) { cleanupOk = false; BlackChannelMod.LOGGER.warn("BlackChannel: bunker cleanup deferred on stop", e); }
+            try { removeCaches(level, match); }
+            catch (RuntimeException e) { cleanupOk = false; BlackChannelMod.LOGGER.warn("BlackChannel: cache cleanup deferred on stop", e); }
+            try { restoreBorder(level, match); restoreKeep(level, match); }
+            catch (RuntimeException e) { cleanupOk = false; BlackChannelMod.LOGGER.warn("BlackChannel: gamerule/border restore deferred", e); }
         }
-        match.teamBeacons.clear();
+        if (cleanupOk) {
+            match.drops.clear();
+            match.anchors.clear();
+            match.teamBeacons.clear();
+            match.beaconStates.clear();
+            match.sectorIntel.clear();
+        }
         for (ServerPlayer player : source.getServer().getPlayerList().getPlayers()) {
             player.setForcedPose(null);
             player.setPose(Pose.STANDING);
+            player.setSwimming(false);
             player.noPhysics = false;
             player.removeEffect(MobEffects.BLINDNESS);
             player.removeEffect(MobEffects.INVISIBILITY);
@@ -2620,12 +3174,39 @@ public final class Minigame {
         clearScoreboard(source.getServer());
         hideStageBar();
         match.ended = false;
+        match.cleanupPending = !cleanupOk || match.poiCleanupPending;
         match.setDirty();
         for (ServerPlayer player : source.getServer().getPlayerList().getPlayers()) {
             player.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.minigame.stopped")));
         }
         source.sendSuccess(() -> Msg.paint(Component.translatable("blackchannel.minigame.stopped")), true);
         return 1;
+    }
+
+    private static void retryCleanup(MinecraftServer server, ServerLevel level, MatchData match) {
+        try {
+            Towers.destroyAll(level, match);
+            InterestPoints.destroyAll(level, match);
+            removeBeacons(level, match);
+            removeBunkers(level, match);
+            removeCaches(level, match);
+            restoreBorder(level, match);
+            restoreKeep(level, match);
+            match.teamBeacons.clear();
+            match.beaconStates.clear();
+            match.sectorIntel.clear();
+            match.cleanupPending = false;
+            match.poiCleanupPending = false;
+            match.setDirty();
+            removeTeamNametags(server);
+            clearScoreboard(server);
+            hideStageBar();
+            BlackChannelMod.LOGGER.info("BlackChannel: deferred match cleanup completed");
+        } catch (RuntimeException error) {
+            match.cleanupPending = true;
+            match.setDirty();
+            BlackChannelMod.LOGGER.warn("BlackChannel: deferred match cleanup will retry", error);
+        }
     }
 
     private static void applyTeamNametags(MinecraftServer server, MatchData match) {
@@ -2638,7 +3219,7 @@ public final class Minigame {
             PlayerTeam team = teams.get(crew);
             if (team == null) {
                 team = scoreboard.addPlayerTeam(teamTag(crew));
-                team.setNameTagVisibility(PlayerTeam.Visibility.ALWAYS);
+                team.setNameTagVisibility(PlayerTeam.Visibility.HIDE_FOR_OTHER_TEAMS);
                 team.setColor(scoreColor(match, crew));
                 // Ванильная же защита от дружественного огня внутри команды
                 team.setAllowFriendlyFire(false);
@@ -3033,7 +3614,8 @@ public final class Minigame {
         match.cacheTotal = positions.size();
         match.cacheTick = 0;
         match.cachePlacementRetries = 0;
-        match.cacheWave = 0;
+        // Все заранее запланированные схроны доступны с начала LIVE; волна влияет только на их исходный loot pool.
+        match.cacheWave = 2;
         // Для карты 1000x1000 по умолчанию это ровно 50 / 25 / 25.
         int early = (int) Math.round(match.cacheTotal * CACHE_EARLY_SHARE);
         int mid = Math.max(early, (int) Math.round(match.cacheTotal * (CACHE_EARLY_SHARE + CACHE_MID_SHARE)));
@@ -3076,32 +3658,7 @@ public final class Minigame {
         return null;
     }
 
-    /**
-     * Смена этапа по времени, а не по флагу: если сервер перезапустили посреди катки,
-     * волна всё равно поднимется до нужной. Новая волна сразу открывает постановку схронов.
-     */
-    private static void updateCacheWave(MinecraftServer server, MatchData match, long now) {
-        long start = match.matchStartTick;
-        long end = match.matchEndTick;
-        if (end <= start) return;
-        long length = end - start;
-        int wave = now < start + length / 3L ? 0 : (now < start + length * 2L / 3L ? 1 : 2);
-        if (wave <= match.cacheWave) return;
-        int before = waveTarget(match);
-        match.cacheWave = wave;
-        match.setDirty();
-        int after = waveTarget(match);
-        int fresh = Math.max(0, after - before);
-        // Ставим сразу, не дожидаясь общего тика постановки
-        nextCacheTick = Math.min(nextCacheTick, now);
-        String key = wave == 1 ? "blackchannel.minigame.stage_mid" : "blackchannel.minigame.stage_late";
-        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
-            player.sendSystemMessage(Msg.paint(Component.translatable(key, fresh)));
-            player.playNotifySound(SoundEvents.NOTE_BLOCK_PLING.value(), SoundSource.MASTER, 0.6f, 1.4f);
-        }
-    }
-
-    /** Сколько схронов ещё не поставлено в текущей волне. */
+    /** Все запланированные позиции открыты сразу; cacheWave остаётся только legacy selector пула. */
     private static int waveTarget(MatchData match) {
         if (match.cacheMarks == null || match.cacheMarks.length != 3 || match.cacheMarks[2] <= 0) {
             // Старый мир без меток волн: считаем, что волна одна на все схроны
@@ -3111,7 +3668,7 @@ public final class Minigame {
         return match.cacheMarks[wave];
     }
 
-    /** Доступно ли место в схронах текущей волны: на смене этапа лимит поднимается. */
+    /** Доступно ли очередное запланированное место схрона. */
     private static boolean waveOpen(MatchData match) {
         return match.cacheTick < waveTarget(match);
     }
@@ -3538,12 +4095,12 @@ public final class Minigame {
         if (self.crew != null && !self.crew.isEmpty() && self.crew.equals(other.crew)) return charges;
         seen.add(player.getUUID());
         int left = consume ? charges - 1 : charges;
-        String shown = other.vpn > 0 ? "" : other.lastName;
+        String shown = NetData.playerName(other);
         boolean fresh = Ops.noteHeard(self, other.handle, shown, false);
         data.setDirty();
         ServerPlayer ownerPlayer = level.getServer().getPlayerList().getPlayer(owner);
         if (fresh && ownerPlayer != null) {
-            ownerPlayer.sendSystemMessage(Msg.paint(Component.translatable(shown.isEmpty() ? "blackchannel.result.net_handle" : "blackchannel.result.net_named", other.handle, shown)));
+            ownerPlayer.sendSystemMessage(Msg.paint(Component.translatable("blackchannel.result.net_named", shown)));
             ModNetwork.syncFull(ownerPlayer);
         }
         if (other.ids) {
