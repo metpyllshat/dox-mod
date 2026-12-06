@@ -19,7 +19,7 @@ import java.util.Optional;
 import java.util.function.Supplier;
 
 public final class ModNetwork {
-    private static final String PROTO = "4";
+    private static final String PROTO = "6";
     public static SimpleChannel CHANNEL;
     private static int id;
 
@@ -38,8 +38,31 @@ public final class ModNetwork {
                 Optional.of(NetworkDirection.PLAY_TO_CLIENT));
         CHANNEL.registerMessage(id++, FloodPkt.class, FloodPkt::encode, FloodPkt::decode, FloodPkt::handle,
                 Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+        CHANNEL.registerMessage(id++, WoundPkt.class, WoundPkt::encode, WoundPkt::decode, WoundPkt::handle,
+                Optional.of(NetworkDirection.PLAY_TO_CLIENT));
         CHANNEL.registerMessage(id++, CamPkt.class, CamPkt::encode, CamPkt::decode, CamPkt::handle,
                 Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+    }
+
+    public record WoundPkt(java.util.UUID player, boolean down) {
+        static void encode(WoundPkt msg, FriendlyByteBuf buf) {
+            buf.writeUUID(msg.player);
+            buf.writeBoolean(msg.down);
+        }
+        static WoundPkt decode(FriendlyByteBuf buf) { return new WoundPkt(buf.readUUID(), buf.readBoolean()); }
+        static void handle(WoundPkt msg, Supplier<NetworkEvent.Context> ctx) {
+            ctx.get().enqueueWork(() -> dev.blackchannel.client.ClientHooks.wound(msg.player, msg.down));
+            ctx.get().setPacketHandled(true);
+        }
+    }
+
+    public static void wound(ServerPlayer player, boolean down) {
+        CHANNEL.send(PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> player), new WoundPkt(player.getUUID(), down));
+    }
+
+    public static void syncWound(ServerPlayer viewer, ServerPlayer subject) {
+        CHANNEL.send(PacketDistributor.PLAYER.with(() -> viewer),
+                new WoundPkt(subject.getUUID(), dev.blackchannel.logic.Minigame.isDowned(subject)));
     }
 
     public static void syncFull(ServerPlayer player) {

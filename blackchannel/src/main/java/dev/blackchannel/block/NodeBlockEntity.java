@@ -2,6 +2,7 @@ package dev.blackchannel.block;
 
 import dev.blackchannel.Config;
 import dev.blackchannel.data.NetData;
+import dev.blackchannel.data.MatchData;
 import dev.blackchannel.logic.Devices;
 import dev.blackchannel.logic.Ops;
 import dev.blackchannel.registry.ModContent;
@@ -179,6 +180,21 @@ public class NodeBlockEntity extends BlockEntity {
     public void onLoad() {
         super.onLoad();
         if (level != null && !level.isClientSide) indexAdd();
+    }
+
+    @Override
+    public void setChanged() {
+        super.setChanged();
+        if (kind() != NodeBlock.Kind.DECOY || !(level instanceof net.minecraft.server.level.ServerLevel server)) return;
+        MatchData match = MatchData.get(server.getServer());
+        if (!match.active || !match.fieldRules || !dev.blackchannel.logic.Str.dim(server).equals(match.dim)) return;
+        var pos = getBlockPos();
+        if (owner == null || charge <= 0 || decoyExpire <= server.getGameTime()) {
+            if (match.decoys.remove(pos) != null) match.setDirty();
+        } else {
+            var decoy = new MatchData.Decoy(owner, rebootUntil, decoyExpire);
+            if (!decoy.equals(match.decoys.put(pos.immutable(), decoy))) match.setDirty();
+        }
     }
 
     @Override

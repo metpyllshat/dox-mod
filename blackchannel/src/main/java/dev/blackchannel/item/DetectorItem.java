@@ -77,17 +77,29 @@ public class DetectorItem extends Item {
             sp.playNotifySound(SoundEvents.NOTE_BLOCK_HAT.value(), SoundSource.PLAYERS, 0.5f, 0.7f);
         } else {
             double dist = Math.sqrt(bestD2);
-            // Направление: 0 — север (минус Z), по часовой стрелке
-            double bearing = Math.atan2(best.getX() - origin.getX(), -(best.getZ() - origin.getZ()));
-            int idx = (int) Math.round(bearing / (Math.PI / 4)) & 7;
+            Component direction = best.getX() == origin.getX() && best.getZ() == origin.getZ()
+                    ? Component.translatable("bc.detector.here")
+                    : Component.literal(direction(best.getX() + 0.5 - sp.getX(), best.getZ() + 0.5 - sp.getZ(), sp.getYRot()));
+            int bearing = relativeOctant(best.getX() + .5 - sp.getX(), best.getZ() + .5 - sp.getZ(), sp.getYRot());
+            dev.blackchannel.logic.Duel.detectorReading(sp, Math.round(dist), bearing,
+                    best.getX() == origin.getX() && best.getZ() == origin.getZ());
             sp.displayClientMessage(Msg.paint(Component.translatable("blackchannel.detector.hit",
-                    Math.round(dist), ARROWS[idx])), true);
+                    Math.round(dist), direction)), true);
             // Чем ближе схрон, тем выше и чаще писк (фактор 0..1)
             float closeness = (float) (1.0 - Math.min(1.0, dist / Math.max(1, radius)));
             sp.playNotifySound(SoundEvents.NOTE_BLOCK_PLING.value(), SoundSource.PLAYERS, 0.8f, 0.8f + closeness);
         }
         stack.hurtAndBreak(1, sp, p -> p.broadcastBreakEvent(hand));
         return InteractionResultHolder.sidedSuccess(stack, false);
+    }
+
+    public static String direction(double dx, double dz, float yaw) {
+        return ARROWS[relativeOctant(dx, dz, yaw)];
+    }
+
+    private static int relativeOctant(double dx, double dz, float yaw) {
+        double relative = Math.toDegrees(Math.atan2(-dx, dz)) - yaw;
+        return Math.floorMod((int) Math.floor(relative / 45.0 + 0.5), 8);
     }
 
     @Override

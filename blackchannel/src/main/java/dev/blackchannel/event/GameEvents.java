@@ -51,6 +51,7 @@ public final class GameEvents {
         if (server == null) return;
         Ops.tick(server);
         Minigame.tick(server);
+        dev.blackchannel.logic.Duel.tick(server);
         dev.blackchannel.logic.Towers.tickChunkResync(server);
     }
 
@@ -80,6 +81,7 @@ public final class GameEvents {
 
     @SubscribeEvent
     public static void stop(ServerStoppingEvent event) {
+        dev.blackchannel.logic.Duel.shutdown(event.getServer());
         dev.blackchannel.logic.Towers.discardAllCameras(event.getServer());
         dev.blackchannel.logic.Towers.resetRuntime(null);
         Minigame.resetRuntime(event.getServer());
@@ -137,10 +139,17 @@ public final class GameEvents {
     }
 
     @SubscribeEvent
+    public static void trackPlayer(PlayerEvent.StartTracking event) {
+        if (event.getEntity() instanceof ServerPlayer viewer && event.getTarget() instanceof ServerPlayer subject)
+            dev.blackchannel.net.ModNetwork.syncWound(viewer, subject);
+    }
+
+    @SubscribeEvent
     public static void login(PlayerEvent.PlayerLoggedInEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
             dev.blackchannel.logic.Ops.migrateIdentityItems(player);
             Minigame.onLogin(player);
+            dev.blackchannel.net.ModNetwork.syncWound(player, player);
             dev.blackchannel.logic.Towers.restoreCam(player);
         }
     }
@@ -229,9 +238,22 @@ public final class GameEvents {
         if (event.getEntity() instanceof ServerPlayer player && Minigame.isDowned(player)) event.setCanceled(true);
     }
 
-    @SubscribeEvent
+    @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void toss(ItemTossEvent event) {
-        if (event.getPlayer() instanceof ServerPlayer player && Minigame.isDowned(player)) event.setCanceled(true);
+        if (!(event.getPlayer() instanceof ServerPlayer player) || !Minigame.isDowned(player)) return;
+        // Forge has already removed this stack from its slot. Leave any overflow in the world.
+        var remainder = event.getEntity().getItem().copy();
+        var inventory = player.getInventory();
+        if (player.getMainHandItem().isEmpty()) {
+            inventory.setItem(inventory.selected, remainder);
+            event.setCanceled(true);
+        } else {
+            inventory.add(remainder);
+            if (remainder.isEmpty()) event.setCanceled(true);
+            else event.getEntity().setItem(remainder);
+        }
+        inventory.setChanged();
+        player.containerMenu.broadcastFullState();
     }
 
     @SubscribeEvent

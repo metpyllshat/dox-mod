@@ -346,14 +346,15 @@ public final class SignalEnv {
         if (range <= 0) return out;
         ServerLevel level = viewer.serverLevel();
         // Игроков ловит только тот, у кого есть сеть: стойка-аплинк, тарелка или спутник.
-        // Телефон сам по себе — приёмник без канала, он видит лишь чужие узлы.
+        // Автономный телефон показывает собственное оборудование в локальном радиусе.
         boolean linked = link(viewer, self).mode != Link.Mode.NONE;
         if (!linked && Config.RADAR_NEEDS_UPLINK.get()) {
-            addStructures(out, viewer, self, viewer.getServer(), level);
+            addStructures(out, viewer, self, viewer.getServer(), level, false);
             return out.size() > 48 ? out.subList(0, 48) : out;
         }
         long r2 = (long) range * range;
         MinecraftServer server = viewer.getServer();
+        MatchData match = MatchData.get(server);
         List<ServerPlayer> players = new ArrayList<>(level.players());
         players.sort(java.util.Comparator.comparingDouble(viewer::distanceToSqr));
         for (ServerPlayer other : players) {
@@ -371,6 +372,11 @@ public final class SignalEnv {
                 int noise = 18 * op.vpn;
                 dx += random.nextInt(noise * 2 + 1) - noise;
                 dz += random.nextInt(noise * 2 + 1) - noise;
+            }
+            if (match.active && match.fieldRules && "player".equals(kind)) {
+                BlockPos origin = viewer.blockPosition();
+                dx = Math.floorDiv(origin.getX() + dx, 16) * 16 + 8 - origin.getX();
+                dz = Math.floorDiv(origin.getZ() + dz, 16) * 16 + 8 - origin.getZ();
             }
             String label = NetData.playerName(op);
             int shownDist = (int) Math.sqrt((long) dx * dx + (long) dz * dz);
@@ -398,32 +404,32 @@ public final class SignalEnv {
                 return; // MatchData is the authoritative source for objective beacons.
             } else if (be.kind() == NodeBlock.Kind.DECOY) {
                 boolean own = be.owner != null && be.owner.equals(self.id);
+                if (match.active && match.fieldRules) return;
                 boolean revealed = self.ids && dist <= 24;
                 String kind = own || revealed ? "decoy" : "player";
                 String label = own || revealed ? "decoy" : "?";
                 out.add(new Blip(dx, dz, dist, range, kind, label));
             }
         });
-        addStructures(out, viewer, self, server, level);
+        addStructures(out, viewer, self, server, level, linked);
         return out.size() > 48 ? out.subList(0, 48) : out;
     }
 
-    private static void addStructures(List<Blip> out, ServerPlayer viewer, NetData.Profile self, MinecraftServer server, ServerLevel level) {
-        int range = structureRange(viewer, self);
+    private static void addStructures(List<Blip> out, ServerPlayer viewer, NetData.Profile self, MinecraftServer server, ServerLevel level, boolean linked) {
+        int range = linked ? structureRange(viewer, self) : radarRange(viewer, self);
         if (range <= 0) return;
         BlockPos origin = viewer.blockPosition();
-        boolean linked = link(viewer, self).mode != Link.Mode.NONE;
         NodeBlockEntity.each(level, be -> {
             if (!be.powered() || out.size() >= 48) return;
             int dist = (int) Math.sqrt(be.getBlockPos().distSqr(origin));
             if (dist > range) return;
             boolean own = friendly(self, be.owner, server);
+            if (!linked && (!own || be.kind() == NodeBlock.Kind.JAMMER)) return;
             int dx = be.getBlockPos().getX() - origin.getX();
             int dz = be.getBlockPos().getZ() - origin.getZ();
             switch (be.kind()) {
                 case RACK, DISH -> {
                     if (silenced(level, be.getBlockPos())) return;
-                    if (!own && !linked) return;
                     String kind = be.kind() == NodeBlock.Kind.RACK ? "rack" : "dish";
                     out.add(new Blip(dx, dz, dist, range, own ? "own" + kind : kind, own ? "own" : "?"));
                 }
@@ -435,6 +441,7 @@ public final class SignalEnv {
                 default -> { }
             }
         });
+        if (!linked) return;
         for (Bridges.Station station : Bridges.foreign()) {
             if (out.size() >= 48) return;
             if (!station.dim().equals(Str.dim(level))) continue;
@@ -445,7 +452,6 @@ public final class SignalEnv {
             if (dist > range) continue;
             BlockPos pos = new BlockPos(station.x(), station.y(), station.z());
             if (!"jammer".equals(station.kind()) && silenced(level, pos)) continue;
-            if (!linked && ("rack".equals(station.kind()) || "dish".equals(station.kind()))) continue;
             if ("cage".equals(station.kind())) continue;
             out.add(new Blip((int) dx, (int) dz, dist, range, station.kind(), station.label()));
         }

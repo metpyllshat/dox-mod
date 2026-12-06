@@ -68,6 +68,15 @@ public class NodeBlock extends BaseEntityBlock {
     }
 
     @Override
+    public void onRemove(BlockState state, Level level, BlockPos pos, BlockState next, boolean moving) {
+        if (kind == Kind.DECOY && !next.is(this) && level instanceof net.minecraft.server.level.ServerLevel server) {
+            MatchData match = MatchData.get(server.getServer());
+            if (dev.blackchannel.logic.Str.dim(server).equals(match.dim) && match.decoys.remove(pos) != null) match.setDirty();
+        }
+        super.onRemove(state, level, pos, next, moving);
+    }
+
+    @Override
     public void setPlacedBy(Level level, BlockPos pos, BlockState state, @Nullable LivingEntity placer, ItemStack stack) {
         super.setPlacedBy(level, pos, state, placer, stack);
         if (level.isClientSide) return;

@@ -20,18 +20,20 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class LaptopScreen extends AbstractContainerScreen<Menus.LaptopMenu> {
-    private static final int WIDTH = 340;
+    private int panelWidth = 340;
     private static final int HEIGHT = 230;
-    private static final int PRICE_X = 32;
+    private static final int PRICE_X = 52;
     private static final int PRICE_Y = 86;
-    private static final int SLIDER_X = 100;
+    private static final int SLIDER_X = 120;
     private static final int SLIDER_Y = 88;
-    private static final int SLIDER_W = 148;
+    private static final int SLIDER_W = 128;
 
+    private final Ui.Navigation navigation = new Ui.Navigation();
     private final List<Ui.Hit> hits = new ArrayList<>();
     private EditBox input;
     private EditBox priceBox;
     private int selected = -1;
+    private int historyScroll;
     private int page;
     private int price = 24;
     private boolean wipeArmed;
@@ -41,7 +43,7 @@ public class LaptopScreen extends AbstractContainerScreen<Menus.LaptopMenu> {
 
     public LaptopScreen(Menus.LaptopMenu menu, Inventory inv, Component title) {
         super(menu, inv, title);
-        this.imageWidth = WIDTH;
+        this.imageWidth = panelWidth;
         this.imageHeight = HEIGHT;
         this.inventoryLabelY = 10000;
         this.titleLabelY = 10000;
@@ -49,14 +51,18 @@ public class LaptopScreen extends AbstractContainerScreen<Menus.LaptopMenu> {
 
     @Override
     protected void init() {
+        panelWidth = Math.min(340, width - 4);
+        imageWidth = panelWidth;
+        String draft = input == null ? "" : input.getValue();
         super.init();
         if (this.leftPos < 2) this.leftPos = 2;
         if (this.topPos < 2) this.topPos = 2;
-        input = new EditBox(this.font, this.leftPos + 10, this.topPos + 108, WIDTH - 20, 10, Component.empty());
+        input = new EditBox(this.font, this.leftPos + 15, this.topPos + 68, panelWidth - 120, 10, Component.empty());
         input.setMaxLength(64);
         input.setBordered(false);
         input.setTextColor(Ui.TEXT);
         input.setHint(Component.translatable("screen.blackchannel.hint.handle"));
+        input.setValue(draft);
         addRenderableWidget(input);
         priceBox = new EditBox(this.font, this.leftPos + PRICE_X + 2, this.topPos + PRICE_Y + 2, 52, 10, Component.empty());
         priceBox.setMaxLength(4);
@@ -73,16 +79,19 @@ public class LaptopScreen extends AbstractContainerScreen<Menus.LaptopMenu> {
     protected void renderBg(GuiGraphics g, float pt, int mx, int my) {
         int x = this.leftPos;
         int y = this.topPos;
-        Ui.panel(g, x, y, WIDTH, HEIGHT);
-        Ui.divider(g, x + 6, y + 26, WIDTH - 12);
-        Ui.well(g, x + 6, y + 46, WIDTH - 12, HEIGHT - 52);
-        if (page == 0) g.fill(x + 8, y + 105, x + WIDTH - 8, y + 119, 0xFF0B0F12);
+        Ui.panel(g, x, y, panelWidth, HEIGHT);
+        Ui.divider(g, x + 6, y + 26, panelWidth - 12);
+        Ui.well(g, x + 6, y + 46, panelWidth - 12, HEIGHT - 52);
+        if (page == 0) {
+            g.fill(x + 9, y + 61, x + panelWidth - 99, y + 83, Ui.PANEL);
+            g.renderOutline(x + 9, y + 61, panelWidth - 108, 22, input.isFocused() ? Ui.EDGE : Ui.EDGE_DIM);
+        }
         if (page == 2) {
             g.fill(x + PRICE_X, y + PRICE_Y, x + PRICE_X + 56, y + PRICE_Y + 12, 0xFF0B0F12);
             for (Slot slot : this.menu.slots) {
                 if (!slot.isActive()) continue;
                 g.fill(x + slot.x - 1, y + slot.y - 1, x + slot.x + 17, y + slot.y + 17, 0xFF0B0F12);
-                g.fill(x + slot.x - 1, y + slot.y - 1, x + slot.x + 17, y + slot.y, Ui.EDGE_DIM);
+                g.renderOutline(x + slot.x - 1, y + slot.y - 1, 18, 18, Ui.EDGE_DIM);
             }
         }
     }
@@ -94,6 +103,7 @@ public class LaptopScreen extends AbstractContainerScreen<Menus.LaptopMenu> {
     public void render(GuiGraphics g, int mx, int my, float pt) {
         hoverStack = ItemStack.EMPTY;
         hoverHidden = false;
+        Ui.mouse(mx, my);
         hits.clear();
         layoutSlots();
         syncWidgets();
@@ -102,13 +112,18 @@ public class LaptopScreen extends AbstractContainerScreen<Menus.LaptopMenu> {
         super.render(g, mx, my, pt);
         int x1 = Math.max(0, this.leftPos + 1);
         int y1 = Math.max(0, this.topPos + 1);
-        int x2 = Math.min(this.width, this.leftPos + WIDTH - 1);
+        int x2 = Math.min(this.width, this.leftPos + panelWidth - 1);
         int y2 = Math.min(this.height, this.topPos + HEIGHT - 1);
         boolean clip = x2 > x1 && y2 > y1;
         if (clip) g.enableScissor(x1, y1, x2, y2);
+        if (selected >= 0 && picked() == null) selected = -1;
         drawChrome(g, mx, my);
         if (clip) g.disableScissor();
-        if (!hoverStack.isEmpty()) g.renderTooltip(this.font, hoverStack, mx, my);
+        navigation.field(hits, input, "input");
+        navigation.field(hits, priceBox, "priceBox");
+        navigation.draw(g, hits);
+        if (page == 2 && hoveredSlot != null && hoveredSlot.hasItem()) renderTooltip(g, mx, my);
+        else if (!hoverStack.isEmpty()) g.renderTooltip(this.font, hoverStack, mx, my);
         else if (hoverHidden) noteTip(g, Ui.t("screen.blackchannel.peek_hidden"), mx, my);
         else Ui.tips(g, this.font, hits, mx, my);
     }
@@ -116,15 +131,16 @@ public class LaptopScreen extends AbstractContainerScreen<Menus.LaptopMenu> {
     private void drawChrome(GuiGraphics g, int mx, int my) {
         int x = this.leftPos;
         int y = this.topPos;
-        // Верхняя стойка: энергия/заряд/шум
-        String top = "PWR " + ClientState.battery + "%  CHRG " + ClientState.rackCharge + "  NOISE " + ClientState.noise + "  #" + ClientState.crypto;
-        g.drawString(this.font, Ui.trim(this.font, top, WIDTH-16), x+8, y+6, Ui.MUTED, false);
-        String handle = Ui.trim(this.font, ClientState.handle, 150);
-        String uplink = ClientState.uplink ? (ClientState.dish ? "DISH" : "RACK") : "NO UPLINK";
-        g.drawString(this.font, (handle.isEmpty() ? "--" : handle) + "  " + uplink, x+8, y+16, Ui.TEXT, false);
-        tab(g, x + 8, y + 30, 80, Ui.t("screen.blackchannel.tab.ops"), null, 0);
-        tab(g, x + 90, y + 30, 80, Ui.t("screen.blackchannel.tab.bag"), Ui.t("screen.blackchannel.bag_note"), 1);
-        tab(g, x + 172, y + 30, 80, Ui.t("screen.blackchannel.tab.sell"), Ui.t("screen.blackchannel.tip.sell_item"), 2);
+        g.drawString(font, Ui.t("bc.laptop.title"), x + 9, y + 5, Ui.TEXT, false);
+        String balance = "#" + ClientState.crypto;
+        g.drawString(font, balance, x + panelWidth - 9 - font.width(balance), y + 5, Ui.AMBER, false);
+        String status = ClientState.tip("bc.laptop.status", ClientState.battery, ClientState.noise,
+                Ui.t(ClientState.uplink ? "bc.laptop.link" : "bc.laptop.offline"));
+        g.drawString(font, Ui.trim(font, status, panelWidth - 18), x + 9, y + 16, Ui.MUTED, false);
+        int tw = (panelWidth - 20) / 3;
+        tab(g, x + 8, y + 29, tw, Ui.t("screen.blackchannel.tab.ops"), null, 0);
+        tab(g, x + 10 + tw, y + 29, tw, Ui.t("screen.blackchannel.tab.bag"), Ui.t("screen.blackchannel.bag_note"), 1);
+        tab(g, x + 12 + tw * 2, y + 29, tw, Ui.t("screen.blackchannel.tab.sell"), Ui.t("screen.blackchannel.tip.sell_item"), 2);
         if (page == 0) drawOps(g, x, y);
         else if (page == 1) drawBag(g, x, y, mx, my);
         else drawSell(g, x, y);
@@ -136,61 +152,81 @@ public class LaptopScreen extends AbstractContainerScreen<Menus.LaptopMenu> {
     }
 
     private void drawOps(GuiGraphics g, int x, int y) {
-        // НИЗ — команды с ценами (без DEANON/SWAT по keep_noise)
-        int tracePrice = calcTracePrice();
-        Ui.button(g, this.font, hits, x + 8, y + 190, 60, 12, "TRACE " + tracePrice, tipTrace(), false, Actions.TRACE, "");
-        Ui.button(g, this.font, hits, x + 72, y + 190, 60, 12, "UAV 3", tipUav(), false, Actions.UAV, "");
-        Ui.button(g, this.font, hits, x + 136, y + 190, 60, 12, "BOMB 3", tipBomb(), false, Actions.BOMB, "");
-        Ui.button(g, this.font, hits, x + 200, y + 190, 60, 12, "PEEK 8", tipPeek(), false, Actions.PEEK, "");
-        Ui.button(g, this.font, hits, x + 264, y + 190, 60, 12, "WIPE 20", Ui.t("screen.blackchannel.tip.wipe"), wipeArmed, Actions.WIPE, "");
-
-        // СЛЕВА — таблица сигналов: позывной, направление, ширина и источник.
-        g.drawString(this.font, Ui.t("screen.blackchannel.signals"), x + 8, y + 48, Ui.MUTED, false);
-        Ui.divider(g, x+8, y+58, 158);
-        int ly = y + 62;
-        int shown = 0;
-        for (ClientState.BeamRow beam : ClientState.beams) {
-            if (ly > y + 150 || shown >= 8) break;
-            String source = beamSource(beam);
-            int sourceW = this.font.width(source);
-            String line = beam.handle + " " + Math.round(beam.angle) + "° ±" + Math.round(beam.alpha) + "°";
-            g.drawString(this.font, Ui.trim(this.font, line, 152 - sourceW), x + 8, ly, Ui.TEXT, false);
-            g.drawString(this.font, source, x + 166 - sourceW, ly, beamColor(beam), false);
-            ly += 10; shown++;
+        g.drawString(font, Ui.t("bc.laptop.target"), x + 10, y + 50, Ui.TEXT, false);
+        String blocked = traceBlock();
+        String trace = Ui.t("bc.laptop.trace") + "  #" + calcTracePrice();
+        if (blocked.isEmpty()) Ui.button(g, font, hits, x + panelWidth - 95, y + 61, 86, 22, trace, tipTrace(), true, Actions.TRACE, "");
+        else {
+            Ui.buttonEnabled(g, font, hits, x + panelWidth - 95, y + 61, 86, 22, trace, blocked, false, Actions.TRACE, "");
+            hits.add(new Ui.Hit(x + panelWidth - 95, y + 61, 86, 22, "noop", "", blocked));
         }
-        if (shown == 0) g.drawString(this.font, Ui.t("screen.blackchannel.beams.none"), x + 8, ly, 0xFF3E4A46, false);
-
-        // СПРАВА — схема с лучами + очередь
-        g.drawString(this.font, Ui.t("screen.blackchannel.beams"), x + 176, y + 48, Ui.MUTED, false);
-        Ui.divider(g, x+176, y+58, WIDTH-184);
-        int sx = x + 176;
-        int sy = y + 62;
-        int sw = WIDTH - 184;
-        int sh = 46;
-        drawBeamDiagram(g, sx, sy, sw, sh);
-        // очередь интеля
-        int qy = sy + sh + 6;
-        g.drawString(this.font, Ui.t("screen.blackchannel.intel_queue"), sx, qy, Ui.MUTED, false);
-        qy += 10;
-        int qshown=0;
-        for (ClientState.IntelRow row : ClientState.intel) {
-            if (qy > y + 150 || qshown>=4) break;
-            String label = "#" + row.id + " " + row.handle + " · " + row.sector + " ±" + row.err;
-            Ui.row(g, this.font, sx, qy, sw, 10, label, row.stale ? "?" : null, row.id == selected, row.stale ? Ui.MUTED : Ui.GREEN);
-            hits.add(new Ui.Hit(sx, qy, sw, 10, "pick", String.valueOf(row.id), row.handle + " · " + row.sector));
-            qy += 11; qshown++;
+        int chipX = x + 9;
+        if (minecraft.getConnection() != null) {
+            var names = minecraft.getConnection().getOnlinePlayers().stream().map(p -> p.getProfile().getName())
+                    .filter(name -> !name.equalsIgnoreCase(minecraft.player.getGameProfile().getName()))
+                    .sorted(String.CASE_INSENSITIVE_ORDER).toList();
+            for (String name : names) {
+                int width = Math.min(font.width(name) + 10, 88);
+                if (chipX + width > x + panelWidth - 8) break;
+                Ui.button(g, font, hits, chipX, y + 86, width, 13, name, name, name.equalsIgnoreCase(input.getValue()), "target", name);
+                chipX += width + 3;
+            }
         }
-
-        // поле ввода + результат
-        paragraph(g, ClientState.resultFor("ops"), x + 8, y + 158, WIDTH - 16, Ui.AMBER, 1);
-        g.drawString(this.font, Ui.t("screen.blackchannel.hint.handle"), x + 8, y + 170, 0xFF3E4A46, false);
+        if (chipX == x + 9) g.drawString(font, Ui.t("bc.laptop.solo"), chipX, y + 88, Ui.MUTED, false);
+        int col = (panelWidth - 24) / 2;
+        int rx = x + 15 + col;
+        Ui.well(g, x + 8, y + 104, col, 66);
+        Ui.well(g, rx, y + 104, col, 66);
+        g.drawString(font, Ui.t("screen.blackchannel.intel_queue"), x + 12, y + 109, Ui.EDGE, false);
+        g.drawString(font, Ui.t("bc.laptop.bearing"), rx + 4, y + 109, Ui.EDGE, false);
+        int line = y + 123;
+        historyScroll = Math.max(0, Math.min(historyScroll, ClientState.intel.size() - 3));
+        for (int i = ClientState.intel.size() - 1 - historyScroll; i >= 0 && line <= y + 153; i--, line += 15) {
+            var row = ClientState.intel.get(i);
+            Ui.row(g, font, x + 10, line, col - 4, 13, row.handle, row.sector, row.id == selected, row.stale ? Ui.MUTED : Ui.TEXT);
+            hits.add(new Ui.Hit(x + 10, line, col - 4, 13, "pick", String.valueOf(row.id), row.handle + " · " + row.sector));
+        }
+        if (ClientState.intel.isEmpty()) paragraph(g, Ui.t("bc.laptop.empty"), x + 12, line, col - 8, Ui.MUTED, 3);
+        var beams = diagramBeams();
+        if (beams.isEmpty()) paragraph(g, Ui.t("bc.laptop.no_bearing"), rx + 4, y + 123, col - 8, Ui.MUTED, 3);
+        else {
+            drawBeamDiagram(g, rx + 3, y + 120, col - 6, 35, beams);
+            var beam = java.util.Collections.min(beams, java.util.Comparator.comparingInt(row -> row.age));
+            g.drawString(font, Ui.trim(font, beamSource(beam) + " " + Math.round(beam.angle) + "° ±" + Math.round(beam.alpha) + "°",
+                    col - 8), rx + 4, y + 158, beamColor(beam), false);
+        }
+        int w = (panelWidth - 22) / 3;
+        String[] actions = {Actions.UAV, Actions.BOMB, Actions.PEEK};
+        String[] costs = {"uavCost", "bombCost", "peekCost"};
+        String[] labels = {"bc.laptop.uav", "bc.laptop.flood", "bc.laptop.peek"};
+        String[] tips = {tipUav(), tipBomb(), tipPeek()};
+        for (int i = 0; i < 3; i++) {
+            int cost = ClientState.cfg(costs[i], i == 2 ? 8 : 3);
+            boolean enabled = (free() || ClientState.crypto >= cost) && (i != 1 || !input.getValue().isBlank()) && (i != 2 || picked() != null);
+            Ui.buttonEnabled(g, font, hits, x + 8 + i * (w + 3), y + 175, w, 18,
+                    Ui.t(labels[i]) + " #" + cost, tips[i], enabled, actions[i], "");
+        }
+        String result = ClientState.resultFor("ops");
+        paragraph(g, result.isEmpty() ? blocked : result, x + 9, y + 200, panelWidth - 105,
+                result.isEmpty() ? Ui.MUTED : Ui.AMBER, 2);
+        Ui.button(g, font, hits, x + panelWidth - 90, y + 199, 81, 17, Ui.t(wipeArmed ? "bc.confirm" : "bc.laptop.wipe"),
+                Ui.t("screen.blackchannel.tip.wipe"), wipeArmed, Actions.WIPE, "");
     }
 
-    private void drawBeamDiagram(GuiGraphics g, int x, int y, int w, int h) {
+    private boolean free() { return minecraft.player != null && minecraft.player.getAbilities().instabuild; }
+
+    private String traceBlock() {
+        if (input.getValue().isBlank()) return Ui.t("bc.laptop.manual");
+        if (!free() && ClientState.crypto < calcTracePrice()) return ClientState.tip("blackchannel.result.no_crypto", calcTracePrice());
+        if (ClientState.cdT > 0) return ClientState.tip("bc.laptop.wait", ClientState.cdT);
+        if (!free() && !ClientState.uplink) return Ui.t("blackchannel.result.no_uplink");
+        return "";
+    }
+
+    private void drawBeamDiagram(GuiGraphics g, int x, int y, int w, int h, List<ClientState.BeamRow> diagram) {
         Ui.well(g, x, y, w, h);
         for (int i = 1; i < 4; i++) g.fill(x + w * i / 4, y, x + w * i / 4 + 1, y + h, 0xFF222222);
         g.fill(x, y + h / 2, x + w, y + h / 2 + 1, 0xFF222222);
-        List<ClientState.BeamRow> diagram = diagramBeams();
 
         if (!diagram.isEmpty()) {
             for (ClientState.BeamRow beam : diagram) {
@@ -250,7 +286,7 @@ public class LaptopScreen extends AbstractContainerScreen<Menus.LaptopMenu> {
                         && (reference == null || beam.age <= reference.age)) reference = beam;
             }
         }
-        if (reference == null) {
+        if (reference == null && requested.isEmpty()) {
             for (ClientState.BeamRow beam : ClientState.beams) {
                 if (beam.samples > 0 && (reference == null || beam.age <= reference.age)) reference = beam;
             }
@@ -263,34 +299,35 @@ public class LaptopScreen extends AbstractContainerScreen<Menus.LaptopMenu> {
     }
 
     private int calcTracePrice() {
-        // локальная эмуляция тарифа: первые 5 раз 2,3,4,5,6
         return ClientState.cfg("traceCost", 2);
     }
 
     private ClientState.IntelRow picked() {
         for (ClientState.IntelRow row : ClientState.intel) if (row.id == selected) return row;
-        return ClientState.intel.isEmpty() ? null : ClientState.intel.get(0);
+        return null;
     }
 
     private void drawBag(GuiGraphics g, int x, int y, int mx, int my) {
         g.drawString(this.font, Ui.t("screen.blackchannel.bag_title"), x + 8, y + 50, Ui.TEXT, false);
         String selInfo = selected >= 0 ? ClientState.tip("screen.blackchannel.bag.sel", String.valueOf(selected)) : Ui.t("screen.blackchannel.bag.no_sel");
         g.drawString(this.font, Ui.trim(this.font, selInfo, 160), x + 8, y + 62, selected >= 0 ? Ui.GREEN : Ui.MUTED, false);
-        boolean canSnap = selected >= 0 && !ClientState.intel.isEmpty();
-        Ui.button(g, this.font, hits, x + 172, y + 50, 80, 13, Ui.t("screen.blackchannel.btn.snap"), tipPeek(), canSnap, Actions.PEEK, "");
+        boolean canSnap = picked() != null && (free() || ClientState.crypto >= ClientState.cfg("peekCost", 8));
+        Ui.buttonEnabled(g, this.font, hits, x + panelWidth - 100, y + 50, 90, 16, Ui.t("screen.blackchannel.btn.snap"), tipPeek(), canSnap, Actions.PEEK, "");
         int iy = y + 72;
         g.drawString(this.font, Ui.t("screen.blackchannel.bag.pick"), x + 8, iy, Ui.MUTED, false);
         iy += 10;
         int shown = 0;
-        for (ClientState.IntelRow row : ClientState.intel) {
+        historyScroll = Math.max(0, Math.min(historyScroll, ClientState.intel.size() - 2));
+        for (int i = ClientState.intel.size() - 1 - historyScroll; i >= 0; i--) {
+            ClientState.IntelRow row = ClientState.intel.get(i);
             if (iy > y + 102 || shown >= 3) break;
             String label = "#" + row.id + " " + row.handle + " · " + row.sector + " \u00B1" + row.err;
-            Ui.row(g, this.font, x + 8, iy, WIDTH - 16, 10, label, null, row.id == selected, row.stale ? Ui.MUTED : Ui.GREEN);
-            hits.add(new Ui.Hit(x + 8, iy, WIDTH - 16, 10, "pick", String.valueOf(row.id), row.handle + " · " + row.sector));
+            Ui.row(g, this.font, x + 8, iy, panelWidth - 16, 10, label, null, row.id == selected, row.stale ? Ui.MUTED : Ui.GREEN);
+            hits.add(new Ui.Hit(x + 8, iy, panelWidth - 16, 10, "pick", String.valueOf(row.id), row.handle + " · " + row.sector));
             iy += 11;
             shown++;
         }
-        if (shown == 0) g.drawString(this.font, Ui.t("screen.blackchannel.bag.empty"), x + 8, iy, 0xFF3E4A46, false);
+        if (shown == 0) g.drawString(this.font, Ui.t("screen.blackchannel.bag.empty"), x + 8, iy, Ui.MUTED, false);
         for (int i = 0; i < 36; i++) {
             int col = i % 9;
             int row = i / 9;
@@ -299,9 +336,16 @@ public class LaptopScreen extends AbstractContainerScreen<Menus.LaptopMenu> {
         for (int i = 0; i < 9; i++) {
             drawPeek(g, x + 8 + i * 18, y + 180, findPeek(36 + i), mx, my);
         }
+        int side = x + 175;
+        Ui.well(g, side, y + 108, panelWidth - 184, 89);
+        g.drawString(font, Ui.t("bc.laptop.snapshot"), side + 5, y + 114, Ui.EDGE, false);
+        var picked = picked();
+        if (picked != null) {
+            paragraph(g, picked.handle + " · " + picked.sector, side + 5, y + 130, panelWidth - 194, Ui.TEXT, 2);
+        } else paragraph(g, Ui.t("screen.blackchannel.bag.hint_empty"), side + 5, y + 130, panelWidth - 194, Ui.MUTED, 5);
         String res = ClientState.resultFor("bag");
-        if (res.isEmpty() && selected < 0) res = Ui.t("screen.blackchannel.bag.hint_empty");
-        paragraph(g, res, x + 8, y + 200, WIDTH - 16, Ui.AMBER, 2);
+
+        paragraph(g, res, x + 8, y + 200, panelWidth - 16, Ui.AMBER, 2);
     }
 
     private void drawPeek(GuiGraphics g, int sx, int sy, ClientState.PeekSlot slot, int mx, int my) {
@@ -340,17 +384,23 @@ public class LaptopScreen extends AbstractContainerScreen<Menus.LaptopMenu> {
     }
 
     private void drawSell(GuiGraphics g, int x, int y) {
-        paragraph(g, Ui.t("screen.blackchannel.sell_note"), x + 8, y + 50, WIDTH - 16, Ui.MUTED, 2);
+        paragraph(g, Ui.t("screen.blackchannel.sell_note"), x + 8, y + 50, panelWidth - 16, Ui.MUTED, 2);
         g.drawString(this.font, Ui.t("screen.blackchannel.slot_label"), x + 8, y + 72, Ui.MUTED, false);
         g.drawString(this.font, Ui.t("screen.blackchannel.price_label"), x + PRICE_X, y + 72, Ui.MUTED, false);
         syncPriceFromBox();
         g.fill(x + SLIDER_X, y + SLIDER_Y, x + SLIDER_X + SLIDER_W, y + SLIDER_Y + 4, 0xFF0B0F12);
         int knob = (int) ((price - 1) / 4999f * (SLIDER_W - 4));
         g.fill(x + SLIDER_X + knob, y + SLIDER_Y - 2, x + SLIDER_X + knob + 4, y + SLIDER_Y + 6, Ui.EDGE);
-        Ui.button(g, this.font, hits, x + 8, y + 104, 118, 13, Ui.t("screen.blackchannel.btn.sell_item"), Ui.t("screen.blackchannel.tip.sell_item"), false, "sell-item", "");
-        Ui.button(g, this.font, hits, x + 132, y + 104, 118, 13, Ui.t("screen.blackchannel.btn.sell_intel"), Ui.t("screen.blackchannel.tip.sell_intel"), false, Actions.SELL, "");
+        Ui.buttonEnabled(g, this.font, hits, x + 8, y + 104, 118, 13, Ui.t("screen.blackchannel.btn.sell_item"), Ui.t("screen.blackchannel.tip.sell_item"), !menu.sale.isEmpty(), "sell-item", "");
+        Ui.buttonEnabled(g, this.font, hits, x + 132, y + 104, 118, 13, Ui.t("screen.blackchannel.btn.sell_intel"),
+                Ui.t("screen.blackchannel.tip.sell_intel"), picked() != null, Actions.SELL, "");
+        int side = x + 176;
+        Ui.well(g, side, y + 122, panelWidth - 186, 79);
+        g.drawString(font, Ui.t("bc.laptop.listing"), side + 5, y + 128, Ui.EDGE, false);
+        g.drawString(font, "#" + price, side + 5, y + 143, Ui.AMBER, false);
+        paragraph(g, picked() == null ? Ui.t("screen.blackchannel.bag.no_sel") : picked().handle, side + 5, y + 160, panelWidth - 196, Ui.MUTED, 3);
         g.drawString(this.font, Ui.t("screen.blackchannel.inv_label"), x + 8, y + 118, Ui.MUTED, false);
-        g.drawString(this.font, Ui.trim(this.font, ClientState.resultFor("sell"), WIDTH - 16), x + 8, y + 208, Ui.AMBER, false);
+        g.drawString(this.font, Ui.trim(this.font, ClientState.resultFor("sell"), panelWidth - 16), x + 8, y + 208, Ui.AMBER, false);
     }
 
     private int paragraph(GuiGraphics g, String text, int x, int y, int maxW, int color, int maxLines) {
@@ -426,6 +476,8 @@ public class LaptopScreen extends AbstractContainerScreen<Menus.LaptopMenu> {
 
     @Override
     public boolean mouseClicked(double mx, double my, int button) {
+        navigation.clear();
+        if (button != 0) return super.mouseClicked(mx, my, button);
         Sfx.play("ui.click");
         if (page == 2 && mx >= this.leftPos + SLIDER_X && mx <= this.leftPos + SLIDER_X + SLIDER_W
                 && my >= this.topPos + SLIDER_Y - 4 && my <= this.topPos + SLIDER_Y + 10) {
@@ -435,7 +487,21 @@ public class LaptopScreen extends AbstractContainerScreen<Menus.LaptopMenu> {
         }
         for (Ui.Hit hit : hits) {
             if (!Ui.inside(mx, my, hit.x(), hit.y(), hit.w(), hit.h())) continue;
+            if ("noop".equals(hit.action())) return true;
+            if ("target".equals(hit.action())) {
+                selected = -1;
+                input.setValue(hit.arg());
+                return true;
+            }
+            if ("field".equals(hit.action())) {
+                var field = hit.arg().equals("priceBox") ? priceBox : input;
+                setFocused(field);
+                field.mouseClicked(mx, my, button);
+                return true;
+            }
             if ("page".equals(hit.action())) {
+                wipeArmed = false;
+                historyScroll = 0;
                 page = Integer.parseInt(hit.arg());
                 layoutSlots();
                 syncWidgets();
@@ -460,12 +526,22 @@ public class LaptopScreen extends AbstractContainerScreen<Menus.LaptopMenu> {
                     wipeArmed = true;
                     return true;
                 }
+                wipeArmed = false;
                 arg = "confirm";
             }
             send(hit.action(), arg);
             return true;
         }
         return super.mouseClicked(mx, my, button);
+    }
+
+    @Override
+    public boolean mouseScrolled(double mx, double my, double delta) {
+        if (page == 0 || page == 1) {
+            historyScroll = Math.max(0, historyScroll - (int) Math.signum(delta));
+            return true;
+        }
+        return super.mouseScrolled(mx, my, delta);
     }
 
     @Override
@@ -507,8 +583,14 @@ public class LaptopScreen extends AbstractContainerScreen<Menus.LaptopMenu> {
 
     @Override
     public boolean keyPressed(int key, int scan, int mods) {
+        if (key == 258) {
+            if (getFocused() != null) setFocused(null);
+        }
+        if (!((input != null && input.isFocused()) || (priceBox != null && priceBox.isFocused()))) {
+            if (navigation.key(hits, key, mods, hit -> mouseClicked(hit.x() + 1, hit.y() + 1, 0))) return true;
+        }
         if (page == 0 && (key == 257 || key == 335) && input != null && input.isFocused()
-                && !input.getValue().trim().isEmpty()) {
+                && traceBlock().isEmpty()) {
             send(Actions.TRACE, input.getValue().trim());
             return true;
         }

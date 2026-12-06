@@ -59,6 +59,8 @@ public final class ClientState {
     public static int selfDownedSeconds;
     public static boolean matchActive;
     public static boolean matchEnded;
+    public static CompoundTag baseDetails = new CompoundTag();
+    public static CompoundTag roster = new CompoundTag();
     public static boolean nodeActive;
     public static int nodeX, nodeZ;
     public static final List<TowerRow> towers = new ArrayList<>();
@@ -68,7 +70,7 @@ public final class ClientState {
     public static final class TowerRow { public int x, z; public String owner = ""; public boolean own, disabled; }
     public record SectorRow(int col, int row, int players, int beacons, int age) {}
     public static final class TeamScore {
-        public String code;
+        public String code, label;
         public int score;
         public int colorIdx;
         public int alive;
@@ -95,6 +97,7 @@ public final class ClientState {
         channel = tag.contains("channel") ? tag.getString("channel") : "darknet";
         dm = tag.getString("dm");
         crew = tag.getString("crew");
+        roster = tag.getCompound("roster");
         sat = tag.getInt("sat");
         ids = tag.getBoolean("ids");
         hard = tag.getBoolean("hard");
@@ -130,6 +133,7 @@ public final class ClientState {
     }
 
     private static void readMatchState(CompoundTag m) {
+        baseDetails = m == null ? new CompoundTag() : m;
         if (m == null || m.isEmpty()) {
             matchActive = false;
             matchEnded = false;
@@ -180,23 +184,14 @@ public final class ClientState {
         for (int i = 0; i < teams.size(); i++) {
             CompoundTag t = teams.getCompound(i);
             TeamScore ts = new TeamScore();
-            ts.code = simplifyTeamName(t.getString("code"), i);
+            ts.code = t.getString("code");
+            ts.label = t.contains("label") ? t.getString("label") : Ui.teamName(ts.code);
             ts.score = t.getInt("score");
             ts.colorIdx = t.getInt("colorIdx");
             ts.alive = t.getInt("alive");
             ts.total = t.getInt("total");
             teamScores.put(ts.code, ts);
         }
-    }
-
-    private static String simplifyTeamName(String code, int index) {
-        if (code.startsWith("solo:")) return "Blue";
-        if (code.startsWith("crew:")) {
-            String[] names = {"Blue", "Green", "Yellow", "Aqua", "Purple", "Gold", "DarkGreen", "DarkAqua", "DarkPurple", "DarkRed", "White", "Gray"};
-            int idx = index % names.length;
-            return names[idx];
-        }
-        return code;
     }
 
     public static void applyStatus(CompoundTag tag) {
@@ -426,6 +421,8 @@ public final class ClientState {
         crypto = vpn = battery = signal = noise = emp = bomb = cdT = cdD = cdS = cdB = 0;
         strikeT = strikeX = strikeY = strikeZ = ownStrikeT = toastId = seenToast = sat = rackCharge = 0;
         matchTimeLeftSeconds = aliveCount = selfDownedSeconds = matchPhase = nodeX = nodeZ = 0;
+        baseDetails = new CompoundTag();
+        roster = new CompoundTag();
         matchCenterX = matchCenterZ = matchSize = 0;
         beaconTier = beaconIntegrity = beaconMaxIntegrity = 0;
         toastUntil = 0L;

@@ -38,6 +38,15 @@ public final class Sync {
         tag.putString("crew", profile.crew == null ? "" : profile.crew);
         tag.putBoolean("ids", profile.ids);
         MatchData contractMatch = MatchData.get(server);
+        CompoundTag roster = new CompoundTag();
+        for (ServerPlayer online : server.getPlayerList().getPlayers()) {
+            String team = data.profile(online.getUUID()).crew;
+            if (team != null && !team.isEmpty()) {
+                String members = roster.getString(team);
+                roster.putString(team, (members.isEmpty() ? "" : members + ", ") + online.getGameProfile().getName());
+            }
+        }
+        tag.put("roster", roster);
         tag.put("contracts", Contracts.rowsFor(contractMatch,
                 contractMatch.playerCrew.getOrDefault(player.getUUID(), ""), server.overworld().getGameTime()));
         tag.putBoolean("hard", profile.hardened);
@@ -189,6 +198,7 @@ public final class Sync {
         NetData.Profile profile = NetData.get(player).profile(player.getUUID());
         CompoundTag tag = base(player, profile.radarHud);
         tag.putBoolean("radarHud", profile.radarHud);
+        putMatchState(tag, player, profile, player.level().getGameTime());
         return tag;
     }
 
@@ -221,8 +231,9 @@ public final class Sync {
         tag.putInt("toastId", profile.toastId);
         tag.putString("toastKey", profile.toastKey == null ? "" : profile.toastKey);
         tag.putString("toastArg", profile.toastArg == null ? "" : profile.toastArg);
-        tag.putInt("radarR", SignalEnv.radarRange(player, profile));
-        putCfg(tag);
+        int localRange = SignalEnv.radarRange(player, profile);
+        tag.putInt("radarR", link.mode == SignalEnv.Link.Mode.NONE ? localRange : Math.max(localRange, SignalEnv.structureRange(player, profile)));
+        putCfg(tag, player.getAbilities().instabuild ? 0 : Ops.traceCost(profile, now));
         putStrikes(tag, player, profile);
         if (includeBlips) putBlips(tag, player, profile);
         else tag.put("blips", new ListTag());
@@ -253,7 +264,7 @@ public final class Sync {
         if (src.contains(key)) dst.put(key, src.get(key).copy());
     }
 
-    private static void putCfg(CompoundTag tag) {
+    private static void putCfg(CompoundTag tag, int traceCost) {
         CompoundTag cfg = new CompoundTag();
         cfg.putInt("traceBase", Config.TRACE_BASE.get());
         cfg.putInt("traceVpnMul", (int) Math.round(Config.TRACE_VPN_MUL.get() * 100.0));
@@ -262,7 +273,7 @@ public final class Sync {
         cfg.putInt("traceFail", Config.TRACE_FAIL.get());
         cfg.putInt("traceFailVpn", Config.TRACE_FAIL_VPN.get());
         cfg.putInt("traceFailDeep", Config.TRACE_FAIL_DEEP.get());
-        cfg.putInt("traceCost", Config.TRACE_COST.get());
+        cfg.putInt("traceCost", traceCost);
         cfg.putInt("deanonCost", Config.DEANON_COST.get());
         cfg.putInt("swatCost", Config.SWAT_COST.get());
         cfg.putInt("swatContract", Config.SWAT_CONTRACT_COST.get());
@@ -280,18 +291,17 @@ public final class Sync {
         cfg.putInt("structurePhone", Config.STRUCTURE_PHONE.get());
         cfg.putInt("towerCam", Config.TOWER_CAM_COST.get());
         cfg.putInt("towerScan", Config.TOWER_SCAN_COST.get());
-        cfg.putInt("refundVpn", half("vpn"));
-        cfg.putInt("refundDeep", half("deep"));
-        cfg.putInt("refundIds", half("ids"));
-        cfg.putInt("refundHarden", half("harden"));
+        cfg.putInt("refundVpn", Catalog.refundPerItem("vpn"));
+        cfg.putInt("refundDeep", Catalog.refundPerItem("deep"));
+        cfg.putInt("refundIds", Catalog.refundPerItem("ids"));
+        cfg.putInt("refundHarden", Catalog.refundPerItem("harden"));
+        for (Catalog.Entry entry : Catalog.entries()) {
+            cfg.putInt("price." + entry.id(), entry.price());
+            cfg.putInt("count." + entry.id(), entry.count());
+        }
         tag.put("cfg", cfg);
         tag.put("floodLines", floodList(Config.FLOOD_LINES.get(), 24));
         tag.put("floodImages", floodList(Config.FLOOD_IMAGES.get(), 8));
-    }
-
-    private static int half(String id) {
-        Catalog.Entry entry = Catalog.byId(id);
-        return entry == null ? 0 : entry.price() / 2;
     }
 
     private static ListTag floodList(java.util.List<? extends String> src, int max) {
@@ -327,23 +337,41 @@ public final class Sync {
                 String crew = entry.getKey();
                 BlockPos beaconPos = entry.getValue();
                 if (!Str.dim(player.level()).equals(match.dim)) continue;
-                // Знак как у остальных блипов: от игрока к цели, иначе метка зеркалится на радаре
-                long dx = beaconPos.getX() - player.blockPosition().getX();
-                long dz = beaconPos.getZ() - player.blockPosition().getZ();
-                int dist = (int) Math.sqrt(dx * dx + dz * dz);
-                if (dist <= beaconRange) {
-                    CompoundTag c = new CompoundTag();
-                    c.putInt("dx", (int) dx);
-                    c.putInt("dz", (int) dz);
-                    c.putInt("dist", dist);
-                    c.putInt("range", beaconRange);
-                    c.putString("kind", crew.equals(playerCrew) ? "ownbeacon" : "enemybeacon");
-                    c.putString("label", crew);
-                    blips.add(c);
-                }
+                boolean own = crew.equals(playerCrew);
+                if (!own && !tag.getBoolean("uplink")) continue;
+                addBaseContact(blips, player, beaconPos, beaconRange, own ? "ownbeacon" : "enemybeacon",
+                        own || !match.fieldRules ? crew : "?", !own && match.fieldRules);
+            }
+            if (match.fieldRules && Str.dim(player.level()).equals(match.dim)) {
+                match.decoys.forEach((pos, decoy) -> {
+                    if (!decoy.active(player.level().getGameTime()) || !tag.getBoolean("uplink") && !player.getUUID().equals(decoy.owner()) && !playerCrew.equals(match.playerCrew.get(decoy.owner()))) return;
+                    boolean known = player.getUUID().equals(decoy.owner()) || playerCrew.equals(match.playerCrew.get(decoy.owner()))
+                            || profile.ids && pos.closerToCenterThan(player.position(), 24);
+                    addBaseContact(blips, player, pos, beaconRange, known ? "decoy" : "enemybeacon",
+                            known ? "decoy" : "?", !known);
+                });
             }
         }
         tag.put("blips", blips);
+    }
+
+    private static void addBaseContact(ListTag list, ServerPlayer viewer, BlockPos pos, int range,
+                                       String kind, String label, boolean coarse) {
+        BlockPos origin = viewer.blockPosition();
+        long dx = (long) pos.getX() - origin.getX(), dz = (long) pos.getZ() - origin.getZ();
+        if (dx * dx + dz * dz > (long) range * range) return;
+        if (coarse) {
+            dx = (long) Math.floorDiv(pos.getX(), 32) * 32 + 16 - origin.getX();
+            dz = (long) Math.floorDiv(pos.getZ(), 32) * 32 + 16 - origin.getZ();
+        }
+        CompoundTag row = new CompoundTag();
+        row.putInt("dx", (int) dx);
+        row.putInt("dz", (int) dz);
+        row.putInt("dist", (int) Math.hypot(dx, dz));
+        row.putInt("range", range);
+        row.putString("kind", kind);
+        row.putString("label", label);
+        list.add(row);
     }
 
     private static void putStrikes(CompoundTag tag, ServerPlayer player, NetData.Profile profile) {
@@ -402,15 +430,19 @@ public final class Sync {
     private static void putMatchState(CompoundTag tag, ServerPlayer player, NetData.Profile profile, long now) {
         MatchData match = MatchData.get(player.getServer());
         if (!match.active) {
-            tag.put("match", new CompoundTag());
+            CompoundTag idle = new CompoundTag();
+            idle.putInt("size", match.size);
+            tag.put("match", idle);
             return;
         }
         ServerLevel matchLevel = Ops.levelOf(player.getServer(), match.dim);
         long matchTime = matchLevel == null ? player.level().getGameTime() : matchLevel.getGameTime();
-        long endTick = match.finalEndTick;
+        long endTick = match.finalEndTick + (match.fieldRules && match.finalActive && matchTime >= match.finalEndTick ? 1200 : 0);
         int timeLeftSec = (int) Math.max(0, (endTick - matchTime) / 20L);
         CompoundTag m = new CompoundTag();
         m.putBoolean("on", true);
+        m.putBoolean("fieldRules", match.fieldRules);
+        m.putBoolean("overtime", match.finalActive && matchTime >= match.finalEndTick);
         m.putBoolean("ended", false);
         m.putBoolean("final", match.finalActive);
         m.putInt("phase", match.phase);
@@ -439,17 +471,37 @@ public final class Sync {
         m.putBoolean("nodeActive", match.nodeActive);
         m.putInt("nodeX", match.nodeX);
         m.putInt("nodeZ", match.nodeZ);
+        m.putInt("contractIn", (int) Math.max(0L, (match.nextContractTick - matchTime) / 20L));
+        m.putInt("airIn", (int) Math.max(0L, (match.nextAirdropTick - matchTime) / 20L));
+        m.putInt("pvpIn", secs(match.pvpFreeUntil, matchTime));
+        m.putInt("shieldIn", (int) Minigame.beaconShieldLeft(match, matchTime));
         ListTag towers = new ListTag();
         String ownCrew = match.playerCrew.getOrDefault(player.getUUID(), profile.crew == null ? "" : profile.crew);
         if (!ownCrew.isEmpty()) {
             MatchData.BeaconState beacon = Minigame.beaconState(match, ownCrew);
             m.putInt("beaconTier", beacon.tier);
-            m.putInt("beaconHp", beacon.integrity);
-            m.putInt("beaconMax", beacon.maxIntegrity);
+            BlockPos base = match.getBeacon(ownCrew);
+            m.putBoolean("founded", base != null);
+            m.putBoolean("baseLost", beacon.destroyed);
+            m.putString("ownCrew", ownCrew);
+            if (Minigame.landingRespawn(match, ownCrew, matchTime))
+                m.putInt("landingIn", secs(match.matchStartTick + Minigame.LANDING_GRACE, matchTime));
+            Minigame.putBeaconDetails(m, player, match, ownCrew, base);
+            m.putInt("beaconHp", base == null ? 0 : beacon.integrity);
+            m.putInt("beaconMax", base == null ? 0 : beacon.maxIntegrity);
         }
         long towerNow = matchLevel == null ? player.level().getGameTime() : matchLevel.getGameTime();
         StrategicMap.prune(match, towerNow);
         if (player.containerMenu instanceof Menus.PhoneMenu && Str.dim(player.level()).equals(match.dim)) {
+            ListTag pois = new ListTag();
+            for (MatchData.PoiInfo info : match.pois) {
+                CompoundTag poi = new CompoundTag();
+                poi.putString("type", info.type);
+                poi.putInt("x", info.pos.getX());
+                poi.putInt("z", info.pos.getZ());
+                pois.add(poi);
+            }
+            m.put("pois", pois);
             for (dev.blackchannel.data.MatchData.TowerInfo inf : match.towerInfos) {
                 CompoundTag c = new CompoundTag();
                 c.putInt("x", inf.pos.getX());
@@ -488,6 +540,7 @@ public final class Sync {
         for (String code : match.teamScores.keySet()) {
             CompoundTag t = new CompoundTag();
             t.putString("code", code);
+            if (code.startsWith("solo:")) t.putString("label", Minigame.teamLabel(player.getServer(), code));
             t.putInt("score", match.teamScores.getOrDefault(code, 0));
             t.putInt("colorIdx", match.teamColorIdx.getOrDefault(code, 11));
             t.putInt("alive", teamAlive.getOrDefault(code, 0));

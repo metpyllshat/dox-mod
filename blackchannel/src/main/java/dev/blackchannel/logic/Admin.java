@@ -215,6 +215,7 @@ public final class Admin {
                 }
             }
             case "base" -> {
+                for (BlockPos beacon : match.teamBeacons.values()) targets.add(beacon.above());
                 for (int[] bunker : match.bunkers) {
                     if (bunker != null && bunker.length == 4) targets.add(new BlockPos(bunker[0] + 1, bunker[2] + 1, bunker[1]));
                 }

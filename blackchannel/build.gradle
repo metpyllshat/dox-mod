@@ -42,6 +42,7 @@ minecraft {
 }
 
 dependencies {
+    compileOnly fileTree(dir: '..', include: 'tacz-*.jar')
     minecraft "net.minecraftforge:forge:${minecraft_version}-${forge_version}"
 }
 
@@ -83,3 +84,10 @@ tasks.named('jar', Jar).configure {
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
 }
+
+tasks.register('checkWarehouseLoot', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.blackchannel.logic.LootDrawCheck'
+}
+check.dependsOn checkWarehouseLoot

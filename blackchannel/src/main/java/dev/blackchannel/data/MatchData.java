@@ -22,6 +22,15 @@ public class MatchData extends SavedData {
     /** 0 early, 1 mid, 2 late, 3 final. */
     public int phase;
     public boolean active;
+    public boolean fieldRules;
+    public final Map<UUID, Long> reconnectUntil = new HashMap<>();
+    public int starterCaches;
+    public record Decoy(UUID owner, long rebootUntil, long expires) {
+        public boolean active(long now) { return now >= rebootUntil && now < expires; }
+    }
+    public final Map<BlockPos, Decoy> decoys = new HashMap<>();
+    public double previousDamage = 0.2, previousSafeZone = 5;
+    public int previousWarning = 5;
     public boolean centerSet;
     public int centerX;
     public int centerY;
@@ -78,6 +87,7 @@ public class MatchData extends SavedData {
         public int x, z;
         public int resolvedX, resolvedY, resolvedZ;
         public boolean resolved;
+        public boolean starterPlaced;
         public float yaw;
         public final java.util.List<UUID> players = new java.util.ArrayList<>();
 
@@ -106,7 +116,7 @@ public class MatchData extends SavedData {
     public boolean poisPlaced;
     public boolean poiCleanupPending;
     public boolean cleanupPending;
-    public int poiPlacementIndex;
+    public int poiPlacementIndex, poiAttempt;
     public int poiPlacementRetries;
     public final List<PoiInfo> pois = new ArrayList<>();
     public static final class PoiInfo {
@@ -119,6 +129,8 @@ public class MatchData extends SavedData {
     }
     /** Тик следующего аирдропа. Ноль — аирдропы выключены. */
     public long nextAirdropTick;
+    // An unfinished chunk request can choose a fresh column when the world reloads.
+    public BlockPos pendingAirdropColumn;
     /** Когда отрядам добавятся новые задания (общий таймер). */
     public long nextContractTick;
     /** Бункеры баз: {x, z, нижний слой, верхний слой}. После матча их засыпаем. */
@@ -152,6 +164,7 @@ public class MatchData extends SavedData {
         public int maxIntegrity;
         public long lastDamageTick;
         public boolean destroyed;
+        public BlockPos supplyChest;
 
         public CompoundTag save(String crew) {
             CompoundTag tag = new CompoundTag();
@@ -160,6 +173,7 @@ public class MatchData extends SavedData {
             tag.putInt("hp", integrity);
             tag.putInt("max", maxIntegrity);
             tag.putLong("damage", lastDamageTick);
+            if (supplyChest != null) tag.putLong("supplyChest", supplyChest.asLong());
             tag.putBoolean("destroyed", destroyed);
             return tag;
         }
@@ -170,6 +184,7 @@ public class MatchData extends SavedData {
             state.integrity = Math.max(0, tag.getInt("hp"));
             state.maxIntegrity = Math.max(0, tag.getInt("max"));
             state.lastDamageTick = tag.getLong("damage");
+            if (tag.contains("supplyChest")) state.supplyChest = BlockPos.of(tag.getLong("supplyChest"));
             state.destroyed = tag.getBoolean("destroyed");
             return state;
         }
@@ -219,6 +234,21 @@ public class MatchData extends SavedData {
     public static MatchData load(CompoundTag tag) {
         MatchData data = new MatchData();
         data.schemaVersion = tag.contains("schemaVersion") ? tag.getInt("schemaVersion") : 1;
+        data.fieldRules = tag.getBoolean("fieldRules");
+        data.starterCaches = tag.getInt("starterCaches");
+        ListTag decoys = tag.getList("decoys", Tag.TAG_COMPOUND);
+        for (int i = 0; i < decoys.size(); i++) {
+            CompoundTag row = decoys.getCompound(i);
+            if (row.hasUUID("owner")) data.decoys.put(BlockPos.of(row.getLong("pos")),
+                    new Decoy(row.getUUID("owner"), row.getLong("reboot"), row.getLong("expires")));
+        }
+        CompoundTag reconnect = tag.getCompound("reconnectUntil");
+        for (String id : reconnect.getAllKeys()) data.reconnectUntil.put(UUID.fromString(id), reconnect.getLong(id));
+        if (tag.contains("previousDamage")) {
+            data.previousDamage = tag.getDouble("previousDamage");
+            data.previousSafeZone = tag.getDouble("previousSafeZone");
+            data.previousWarning = tag.getInt("previousWarning");
+        }
         data.phase = tag.getInt("phase");
         data.active = tag.getBoolean("active");
         data.centerSet = tag.getBoolean("centerSet");
@@ -264,6 +294,7 @@ public class MatchData extends SavedData {
             base.x = row.getInt("x");
             base.z = row.getInt("z");
             base.yaw = row.getFloat("yaw");
+            base.starterPlaced = row.getBoolean("starterPlaced");
             base.resolved = row.getBoolean("resolved");
             base.resolvedX = row.getInt("resolvedX");
             base.resolvedY = row.getInt("resolvedY");
@@ -283,6 +314,7 @@ public class MatchData extends SavedData {
         data.poisPlaced = tag.getBoolean("poisPlaced");
         data.poiCleanupPending = tag.getBoolean("poiCleanupPending");
         data.cleanupPending = tag.getBoolean("cleanupPending");
+        data.poiAttempt = tag.getInt("poiAttempt");
         data.poiPlacementIndex = tag.getInt("poiPlacementIndex");
         data.poiPlacementRetries = tag.getInt("poiPlacementRetries");
         ListTag poiList = tag.getList("pois", Tag.TAG_COMPOUND);
@@ -379,6 +411,24 @@ public class MatchData extends SavedData {
     @Override
     public CompoundTag save(CompoundTag tag) {
         tag.putInt("schemaVersion", 2);
+        tag.putBoolean("fieldRules", fieldRules);
+        tag.putInt("starterCaches", starterCaches);
+        ListTag contacts = new ListTag();
+        decoys.forEach((pos, decoy) -> {
+            CompoundTag row = new CompoundTag();
+            row.putLong("pos", pos.asLong());
+            row.putUUID("owner", decoy.owner());
+            row.putLong("reboot", decoy.rebootUntil());
+            row.putLong("expires", decoy.expires());
+            contacts.add(row);
+        });
+        tag.put("decoys", contacts);
+        tag.putDouble("previousDamage", previousDamage);
+        tag.putDouble("previousSafeZone", previousSafeZone);
+        tag.putInt("previousWarning", previousWarning);
+        CompoundTag reconnect = new CompoundTag();
+        reconnectUntil.forEach((id, until) -> reconnect.putLong(id.toString(), until));
+        tag.put("reconnectUntil", reconnect);
         tag.putInt("phase", phase);
         tag.putBoolean("active", active);
         tag.putBoolean("centerSet", centerSet);
@@ -426,6 +476,7 @@ public class MatchData extends SavedData {
             row.putInt("x", base.x);
             row.putInt("z", base.z);
             row.putFloat("yaw", base.yaw);
+            row.putBoolean("starterPlaced", base.starterPlaced);
             row.putBoolean("resolved", base.resolved);
             row.putInt("resolvedX", base.resolvedX);
             row.putInt("resolvedY", base.resolvedY);
@@ -446,6 +497,7 @@ public class MatchData extends SavedData {
         tag.putBoolean("poisPlaced", poisPlaced);
         tag.putBoolean("poiCleanupPending", poiCleanupPending);
         tag.putBoolean("cleanupPending", cleanupPending);
+        tag.putInt("poiAttempt", poiAttempt);
         tag.putInt("poiPlacementIndex", poiPlacementIndex);
         tag.putInt("poiPlacementRetries", poiPlacementRetries);
         ListTag poiList = new ListTag();

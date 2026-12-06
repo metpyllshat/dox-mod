@@ -125,6 +125,8 @@ public final class TowerCam {
         input.shiftKeyDown = false;
     }
 
+    public static boolean viewing() { return active; }
+
     public static void hud(GuiGraphics g) {
         if (!active) return;
         Minecraft mc = Minecraft.getInstance();

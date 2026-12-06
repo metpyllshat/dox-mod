@@ -12,6 +12,7 @@ import java.util.List;
 
 /** Меню выбора команды до старта матча. */
 public class TeamScreen extends Screen {
+    private final Ui.Navigation navigation = new Ui.Navigation();
     private final List<Ui.Hit> hits = new ArrayList<>();
 
     public TeamScreen() {
@@ -30,37 +31,45 @@ public class TeamScreen extends Screen {
     @Override
     public void render(GuiGraphics g, int mx, int my, float pt) {
         renderBackground(g);
+        Ui.mouse(mx, my);
         hits.clear();
-        int w = 250;
-        int rowH = 16;
-        int h = 54 + Teams.ALL.size() * (rowH + 2);
-        int x = (width - w) / 2;
-        int y = (height - h) / 2;
+        int w = Math.min(300, width - 16);
+        int h = 86 + ((Teams.ALL.size() + 1) / 2) * 30;
+        int x = (width - w) / 2, y = (height - h) / 2;
         Ui.panel(g, x, y, w, h);
-        g.drawString(font, Ui.t("screen.blackchannel.team.title"), x + 8, y + 8, Ui.EDGE, false);
-        g.drawString(font, Ui.trim(font, Ui.t("screen.blackchannel.team.note"), w - 16), x + 8, y + 22, Ui.MUTED, false);
+        g.drawString(font, title, x + 9, y + 8, Ui.TEXT, false);
+        g.drawString(font, Ui.trim(font, Ui.t("screen.blackchannel.team.note"), w - 18), x + 9, y + 22, Ui.MUTED, false);
         String current = ClientState.crew == null ? "" : ClientState.crew;
-        int rowY = y + 38;
+        Ui.button(g, font, hits, x + 8, y + 37, w - 16, 16, Ui.t("bc.team.solo"), current.isEmpty(), "team", "solo");
+        int bw = (w - 20) / 2;
+        int i = 0;
         for (Teams.Team team : Teams.ALL) {
             boolean picked = team.id().equals(current);
-            int bx = x + 8;
-            int bw = w - 16;
-            g.fill(bx, rowY, bx + bw, rowY + rowH, picked ? 0xFF16382C : 0xFF12181C);
-            g.fill(bx, rowY, bx + 4, rowY + rowH, colorOf(team));
-            g.drawString(font, team.name(), bx + 10, rowY + 4, picked ? Ui.TEXT : Ui.MUTED, false);
-            if (picked) {
-                String mark = Ui.t("screen.blackchannel.team.current");
-                g.drawString(font, mark, bx + bw - font.width(mark) - 6, rowY + 4, Ui.EDGE, false);
-            }
-            hits.add(new Ui.Hit(bx, rowY, bw, rowH, "team", team.id(), null));
-            rowY += rowH + 2;
+            int bx = x + 8 + i % 2 * (bw + 4), by = y + 58 + i / 2 * 30;
+            String members = ClientState.roster.getString(team.id());
+            g.fill(bx, by, bx + bw, by + 26, picked ? Ui.ON_FILL : Ui.hover(bx, by, bw, 26) ? Ui.PANEL : Ui.DEEP);
+            g.fill(bx, by, bx + 3, by + 26, colorOf(team));
+            g.drawString(font, (picked ? "✓ " : "") + Ui.teamName(team.id()), bx + 7, by + 4, Ui.TEXT, false);
+            g.drawString(font, Ui.trim(font, members.isEmpty() ? Ui.t("bc.team.empty") : members, bw - 10), bx + 7, by + 15, Ui.MUTED, false);
+            hits.add(new Ui.Hit(bx, by, bw, 26, "team", team.id(), members));
+            i++;
         }
-        Ui.button(g, font, hits, x + 8, rowY + 2, w - 16, 14, Ui.t("screen.blackchannel.team.close"), false, "close", "");
+        Ui.button(g, font, hits, x + 8, y + h - 22, w - 16, 15, Ui.t("screen.blackchannel.team.close"), false, "close", "");
+        Ui.tips(g, font, hits, mx, my);
+        navigation.draw(g, hits);
         super.render(g, mx, my, pt);
     }
 
     @Override
+    public boolean keyPressed(int key, int scan, int mods) {
+        if (navigation.key(hits, key, mods, hit -> mouseClicked(hit.x() + 1, hit.y() + 1, 0))) return true;
+        return super.keyPressed(key, scan, mods);
+    }
+
+    @Override
     public boolean mouseClicked(double mx, double my, int button) {
+        navigation.clear();
+        if (button != 0) return super.mouseClicked(mx, my, button);
         for (Ui.Hit hit : hits) {
             if (!Ui.inside(mx, my, hit.x(), hit.y(), hit.w(), hit.h())) continue;
             if ("close".equals(hit.action())) {

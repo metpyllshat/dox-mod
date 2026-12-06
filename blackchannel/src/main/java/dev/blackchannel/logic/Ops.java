@@ -114,6 +114,10 @@ public final class Ops {
             player.displayClientMessage(Msg.paint(Component.translatable("blackchannel.minigame.action_blocked")), true);
             return;
         }
+        if (action.equals("base.service")) {
+            Minigame.baseAction(player, arg);
+            return;
+        }
         NetData data = NetData.get(player);
         NetData.Profile profile = data.profile(player.getUUID());
         long now = now(player.getServer());
@@ -129,7 +133,7 @@ public final class Ops {
             case Actions.DND -> { profile.dnd = !profile.dnd; result(player, profile, profile.dnd ? "blackchannel.result.dnd_on" : "blackchannel.result.dnd_off"); }
             case Actions.RADAR -> { profile.radarHud = !profile.radarHud; result(player, profile, profile.radarHud ? "blackchannel.result.radar_on" : "blackchannel.result.radar_off"); }
             case Actions.TEAM -> Minigame.setTeam(player, arg);
-            case Actions.TRACE -> trace(player, profile, arg);
+            case Actions.TRACE -> { if (!trace(player, profile, arg)) return; }
             case Actions.BOMB -> bomb(player, profile, arg);
             case Actions.UAV -> traceUav(player, profile);
             case Actions.WIPE -> wipe(player, profile, "confirm".equals(arg), false);
@@ -528,34 +532,38 @@ public final class Ops {
         ModNetwork.syncFull(player);
     }
 
-    private static void trace(ServerPlayer player, NetData.Profile profile, String arg) {
-        if (!gate(player, profile, true, true)) return;
-        if (!cd(player, profile, profile.cdTrace)) return;
+    private static boolean trace(ServerPlayer player, NetData.Profile profile, String arg) {
+        if (arg.isBlank()) {
+            result(player, profile, "blackchannel.result.bad_handle");
+            return false;
+        }
+        if (!gate(player, profile, true, true)) return false;
+        if (!cd(player, profile, profile.cdTrace)) return false;
         NetData.Profile target = target(player, arg);
         if (target == null) {
             result(player, profile, "blackchannel.result.no_target");
-            return;
+            return false;
         }
         String handle = target.handle;
         ServerPlayer online = player.getServer().getPlayerList().getPlayer(target.id);
         if (online == null) {
             result(player, profile, "blackchannel.result.no_carrier");
-            return;
+            return false;
         }
         long now = now(player.getServer());
         boolean live = SignalEnv.transmitting(online, target);
         boolean memory = !target.lastDim.isEmpty() && now - target.lastPosTick < Config.MEMORY.get() * 20;
         if (!live && !memory) {
             result(player, profile, "blackchannel.result.no_carrier");
-            return;
+            return false;
         }
         String targetDim = live ? Str.dim(online.level()) : target.lastDim;
         if (!Str.dim(player.level()).equals(targetDim)) {
             result(player, profile, "blackchannel.result.no_carrier");
-            return;
+            return false;
         }
         int nowCost = traceCost(profile, now);
-        if (!pay(player, profile, nowCost)) return;
+        if (!pay(player, profile, nowCost)) return false;
         boolean exploit = takeOptional(player, ModContent.EXPLOIT.get());
         RandomSource random = player.getRandom();
         int failPct = target.vpn >= 2 ? Config.TRACE_FAIL_DEEP.get() : target.vpn == 1 ? Config.TRACE_FAIL_VPN.get() : Config.TRACE_FAIL.get();
@@ -565,7 +573,7 @@ public final class Ops {
             profile.cdTrace = now + Config.TRACE_CD.get() * 20;
             result(player, profile, "blackchannel.result.trace_fail");
             if (online != null) alert(online, player, "blackchannel.chat.ids_trace");
-            return;
+            return true;
         }
         int x = live ? online.blockPosition().getX() : target.lastX;
         int y = live ? online.blockPosition().getY() : target.lastY;
@@ -636,6 +644,7 @@ public final class Ops {
         if (online != null && (target.ids || random.nextFloat() < 0.4f)) alert(online, player, "blackchannel.chat.ids_trace");
         if (Config.LOG_OPS.get()) BlackChannelMod.LOGGER.info("TRACE {} -> {} луч {}° ±{}° замеров {}",
                 player.getGameProfile().getName(), handle, Math.round(beam.angle), Math.round(beam.alpha), beam.samples);
+        return true;
     }
 
     /**
@@ -772,7 +781,8 @@ public final class Ops {
             return;
         }
         if (!pay(player, profile, entry.price())) return;
-        give(player, new ItemStack(entry.item().get(), entry.count()));
+        ItemStack purchase = new ItemStack(entry.item().get(), entry.count());
+        while (!purchase.isEmpty()) give(player, purchase.split(purchase.getMaxStackSize()));
         result(player, profile, "blackchannel.result.bought", id);
     }
 
@@ -1174,11 +1184,11 @@ public final class Ops {
 
     static int traceCost(NetData.Profile profile, long now) {
         int base = Math.max(1, Config.TRACE_COST.get());
-        if (now - profile.traceStreakTick > 12000) profile.traceStreak = 0;
+        int streak = now - profile.traceStreakTick > 12000 ? 0 : profile.traceStreak;
         int[] table = {base, Math.min(6, (int)Math.round(base*1.3)), Math.min(6, (int)Math.round(base*1.3*1.3)), 5, 6};
         // док-таблица 2→3→4→5→6
         if (base == 2) table = new int[]{2,3,4,5,6};
-        int idx = Math.min(profile.traceStreak, table.length-1);
+        int idx = Math.max(0, Math.min(streak, table.length-1));
         return table[idx];
     }
     static int swatCost(NetData.Profile profile) {
@@ -1305,21 +1315,21 @@ public final class Ops {
                 return;
             }
             boolean deep = profile.vpn >= 2;
-            price = halfCatalog(deep ? "deep" : "vpn");
+            price = Catalog.refundPerItem(deep ? "deep" : "vpn");
             label = deep ? "VPN2" : "VPN";
         } else if ("ids".equals(arg)) {
             if (!profile.ids) {
                 result(player, profile, "blackchannel.result.no_buff");
                 return;
             }
-            price = halfCatalog("ids");
+            price = Catalog.refundPerItem("ids");
             label = "IDS";
         } else if ("harden".equals(arg)) {
             if (!profile.hardened) {
                 result(player, profile, "blackchannel.result.no_buff");
                 return;
             }
-            price = halfCatalog("harden");
+            price = Catalog.refundPerItem("harden");
             label = "EMP";
         } else {
             result(player, profile, "blackchannel.result.no_buff");
@@ -1334,11 +1344,6 @@ public final class Ops {
         else profile.hardened = false;
         profile.crypto += price;
         result(player, profile, "blackchannel.result.sold_buff", label, String.valueOf(price));
-    }
-
-    private static int halfCatalog(String id) {
-        Catalog.Entry entry = Catalog.byId(id);
-        return entry == null ? 0 : entry.price() / 2;
     }
 
     private static int clampPrice(int price) {

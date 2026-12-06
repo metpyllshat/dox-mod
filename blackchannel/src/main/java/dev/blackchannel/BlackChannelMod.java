@@ -21,6 +21,7 @@ public class BlackChannelMod {
     public BlackChannelMod() {
         IEventBus bus = FMLJavaModLoadingContext.get().getModEventBus();
         ModLoadingContext.get().registerConfig(ModConfig.Type.COMMON, Config.SPEC);
+        bus.addListener(Config::migrateLoot);
         ModContent.register(bus);
         bus.addListener(this::commonSetup);
     }

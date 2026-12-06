@@ -73,10 +73,16 @@ public final class InterestPoints {
         for (int attempt = 0; attempt < ATTEMPTS; attempt++) {
             chunkPending = false;
             double baseAngle = Math.PI * 2.0 * index / Math.max(1, total);
-            double angle = baseAngle + (random.nextDouble() - 0.5D) * Math.PI / Math.max(2, total / 2);
+            double arc = match.poiPlacementRetries < 3 ? Math.PI / Math.max(2, total / 2) : Math.PI * 2;
+            double angle = baseAngle + (random.nextDouble() - 0.5D) * arc;
             double radius = Math.max(48.0D, match.size * (0.20D + random.nextDouble() * 0.18D));
             int x = match.centerX + (int) Math.round(Math.cos(angle) * radius);
             int z = match.centerZ + (int) Math.round(Math.sin(angle) * radius);
+            // All current footprints fit inside one chunk; keep their load ticket and terrain check together.
+            x = (x & ~15) + 8;
+            z = (z & ~15) + 8;
+            if (attempt < match.poiAttempt) continue;
+            match.poiAttempt = attempt;
             boolean allowPlatform = match.poiPlacementRetries >= SEARCH_ROUNDS - 1;
             BlockPos site = findSite(level, match, type, x, z, allowPlatform);
             if (site == null) {
@@ -86,12 +92,14 @@ public final class InterestPoints {
             build(level, match, type, site);
             match.pois.add(new MatchData.PoiInfo(type.id, site.immutable()));
             match.poiPlacementIndex++;
+            match.poiAttempt = 0;
             match.poiPlacementRetries = 0;
             match.setDirty();
             BlackChannelMod.LOGGER.info("BlackChannel: POI {} placed at {} {} {}", type.id, site.getX(), site.getY(), site.getZ());
             return match.poiPlacementIndex >= total;
         }
 
+        match.poiAttempt = 0;
         match.poiPlacementRetries++;
         if (match.poiPlacementRetries < SEARCH_ROUNDS) {
             BlackChannelMod.LOGGER.warn("BlackChannel: POI {} site search retry {}/{}",
@@ -115,6 +123,11 @@ public final class InterestPoints {
         int baseDistance = Math.min(Config.POI_BASE_DISTANCE.get(), Math.max(40, match.size / 4));
         int towerSpacing = Math.min(Config.POI_SPACING.get(), Math.max(32, match.size / 5));
         int poiSpacing = Math.min(Config.POI_SPACING.get(), Math.max(48, match.size / 3));
+        double relax = Math.max(0.35, 1 - match.poiPlacementRetries * 0.1);
+        towerSpacing = Math.max(22, (int) (towerSpacing * relax));
+        poiSpacing = Math.max(32, (int) (poiSpacing * relax));
+        baseDistance = Math.max(32, (int) (baseDistance * relax));
+        for (BlockPos beacon : match.teamBeacons.values()) if (flatDistance(beacon, x, z) < baseDistance) return null;
         if (nearBase(match, x, z, baseDistance)) return null;
         for (BlockPos tower : match.towers) {
             if (flatDistance(tower, x, z) < towerSpacing) return null;
@@ -206,6 +219,19 @@ public final class InterestPoints {
             case MINE -> buildMine(level, site);
             case POWER -> buildPower(level, site);
         }
+        BlockPos[] chests = switch (type) {
+            case WAREHOUSE -> new BlockPos[]{site.offset(-4, 2, 3), site.offset(4, 2, 4), site.offset(4, 2, -3)};
+            case POWER -> new BlockPos[]{site.offset(-4, 2, 4), site.offset(0, 2, 4)};
+            case GAS -> new BlockPos[]{site.offset(5, 2, 3), site.offset(2, 2, 3)};
+            case MINE -> new BlockPos[]{site.offset(-1, 2, 3), site.offset(1, 2, 3)};
+        };
+        int chance = switch (type) {
+            case WAREHOUSE -> Config.WAREHOUSE_CHANCE.get();
+            case POWER -> Config.POWER_CHANCE.get();
+            default -> 0;
+        };
+        int reward = LootDraw.rewardChest(chance, chests.length, level.getRandom()::nextInt);
+        for (int i = 0; i < chests.length; i++) chest(level, chests[i], type, i == reward);
     }
 
     private static void clearVolume(ServerLevel level, BlockPos site, Type type) {
@@ -242,8 +268,6 @@ public final class InterestPoints {
         pump(level, o, -1, 2, -1);
         fill(level, o, 5, 2, -3, 6, 7, -3, Blocks.RED_CONCRETE.defaultBlockState());
         fill(level, o, 5, 4, -3, 6, 5, -3, Blocks.WHITE_CONCRETE.defaultBlockState());
-        chest(level, o, 5, 2, 3, Type.GAS);
-        chest(level, o, 2, 2, 3, Type.GAS);
     }
 
     private static void pump(ServerLevel level, BlockPos o, int x, int y, int z) {
@@ -274,9 +298,6 @@ public final class InterestPoints {
         set(level, o, 2, 2, 3, Blocks.AIR.defaultBlockState());
         set(level, o, -4, 2, 2, Blocks.HAY_BLOCK.defaultBlockState());
         set(level, o, 4, 2, -2, Blocks.OAK_PLANKS.defaultBlockState());
-        chest(level, o, -4, 2, 3, Type.WAREHOUSE);
-        chest(level, o, 4, 2, 4, Type.WAREHOUSE);
-        chest(level, o, 4, 2, -3, Type.WAREHOUSE);
     }
 
     private static void rack(ServerLevel level, BlockPos o, int x1, int z1, int x2, int z2) {
@@ -305,8 +326,6 @@ public final class InterestPoints {
         fill(level, o, -3, 7, -3, 3, 7, -3, Blocks.STRIPPED_SPRUCE_LOG.defaultBlockState());
         fill(level, o, 0, 5, -3, 0, 6, -3, Blocks.CHAIN.defaultBlockState());
         set(level, o, 0, 4, -3, Blocks.GRINDSTONE.defaultBlockState());
-        chest(level, o, -1, 2, 3, Type.MINE);
-        chest(level, o, 1, 2, 3, Type.MINE);
     }
 
     private static void buildPower(ServerLevel level, BlockPos o) {
@@ -336,8 +355,6 @@ public final class InterestPoints {
         fill(level, o, 2, 2, -5, 3, 3, -5, Blocks.AIR.defaultBlockState());
         transformer(level, o, 3, -1);
         transformer(level, o, 3, 2);
-        chest(level, o, -4, 2, 4, Type.POWER);
-        chest(level, o, 0, 2, 4, Type.POWER);
     }
 
     private static void transformer(ServerLevel level, BlockPos o, int x, int z) {
@@ -347,11 +364,11 @@ public final class InterestPoints {
         set(level, o, x + 1, 4, z + 1, Blocks.LIGHTNING_ROD.defaultBlockState());
     }
 
-    private static void chest(ServerLevel level, BlockPos o, int x, int y, int z, Type type) {
-        BlockPos pos = local(o, x, y, z);
+    private static void chest(ServerLevel level, BlockPos pos, Type type, boolean rare) {
         level.setBlock(pos, Blocks.CHEST.defaultBlockState().setValue(ChestBlock.FACING, Direction.NORTH), 3);
         if (!(level.getBlockEntity(pos) instanceof ChestBlockEntity chest)) return;
         chest.setCustomName(Component.translatable("container.blackchannel.poi." + type.id));
+        chest.getPersistentData().putBoolean("bcRare", rare);
         chest.getPersistentData().putString("bcLootPool", "poi_" + type.id);
         chest.setChanged();
         Minigame.queuePoiLoot(pos, type.id);
@@ -385,6 +402,7 @@ public final class InterestPoints {
         match.pois.addAll(remaining);
         if (remaining.isEmpty()) {
             match.poiPlacementIndex = 0;
+            match.poiAttempt = 0;
             match.poiPlacementRetries = 0;
             match.poisPlaced = false;
             match.poiCleanupPending = false;

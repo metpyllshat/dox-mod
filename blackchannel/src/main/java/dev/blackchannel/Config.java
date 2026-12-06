@@ -152,6 +152,117 @@ public final class Config {
     public static final ForgeConfigSpec.IntValue DEATH_CRYPTO_LOSS_PERCENT;
     public static final ForgeConfigSpec.IntValue NODE_MINUTES_BEFORE_END;
 
+    private static final ForgeConfigSpec.IntValue PACE_VERSION;
+    private static final ForgeConfigSpec.IntValue LOOT_VERSION;
+    public static final ForgeConfigSpec.IntValue WAREHOUSE_CHANCE;
+    public static final ForgeConfigSpec.IntValue POWER_CHANCE;
+    public static final ForgeConfigSpec.IntValue TOWER_CHANCE;
+    public static final ForgeConfigSpec.IntValue AIRDROP_CHANCE;
+    public static final ForgeConfigSpec.IntValue WAREHOUSE_AMMO_MIN;
+    public static final ForgeConfigSpec.IntValue WAREHOUSE_AMMO_MAX;
+    public static final ForgeConfigSpec.IntValue AIRDROP_AMMO_MIN;
+    public static final ForgeConfigSpec.IntValue AIRDROP_AMMO_MAX;
+    public static final ForgeConfigSpec.ConfigValue<List<? extends String>> WAREHOUSE_GUNS;
+    public static final ForgeConfigSpec.ConfigValue<List<? extends String>> RARE_TECH;
+    public static final ForgeConfigSpec.ConfigValue<List<? extends String>> AIRDROP_GUNS;
+    public static final java.util.Map<String, ForgeConfigSpec.IntValue> SHOP_PRICES = new java.util.LinkedHashMap<>();
+    public static final java.util.Map<String, ForgeConfigSpec.IntValue> SHOP_COUNTS = new java.util.LinkedHashMap<>();
+
+    /** Split old mixed reward tables once, preserving server-specific supply weights and settings. */
+    static void migrateLoot(net.minecraftforge.fml.event.config.ModConfigEvent.Loading event) {
+        if (event.getConfig().getSpec() != SPEC) return;
+        if (LOOT_VERSION.get() >= 1) {
+            migratePace(event);
+            return;
+        }
+        List<? extends String> warehouse = POI_WAREHOUSE.get();
+        if (warehouse.equals(List.of(
+                "tacz:modern_kinetic_gun{GunId=tacz:ak47}@6",
+                "tacz:modern_kinetic_gun{GunId=tacz:m4a1}@6",
+                "tacz:modern_kinetic_gun{GunId=tacz:scar_l}@5",
+                "tacz:modern_kinetic_gun{GunId=tacz:hk416d}@5",
+                "tacz:modern_kinetic_gun{GunId=tacz:sks_tactical}@4",
+                "tacz:modern_kinetic_gun{GunId=tacz:vector45}@4",
+                "tacz:modern_kinetic_gun{GunId=tacz:hk_mp5a5}@6",
+                "tacz:modern_kinetic_gun{GunId=tacz:m870}@5",
+                "tacz:ammo{AmmoId=tacz:556x45}*30-60@11",
+                "tacz:ammo{AmmoId=tacz:762x39}*30-60@11",
+                "tacz:ammo{AmmoId=tacz:9mm}*30-60@9",
+                "tacz:ammo{AmmoId=tacz:45acp}*24-48@7",
+                "superbwarfare:us_chest_iotv@6",
+                "superbwarfare:ru_chest_6b43@6",
+                "superbwarfare:ru_helmet_6b47@7",
+                "superbwarfare:us_helmet_pasgt@7",
+                "superbwarfare:ge_helmet_m_35@4",
+                "superbwarfare:armor_plate*1-2@7",
+                "superbwarfare:repair_tool@6",
+                "superbwarfare:medical_kit*1-2@7",
+                "superbwarfare:crowbar@5",
+                "superbwarfare:m18_smoke_grenade*1-2@5",
+                "superbwarfare:parachute@3",
+                "blackchannel:defibrillator@4",
+                "tacz:attachment{AttachmentId=tacz:scope_acog_ta31}@4",
+                "tacz:attachment{AttachmentId=tacz:scope_elcan_4x}@4",
+                "tacz:attachment{AttachmentId=tacz:muzzle_silencer_mirage}@3",
+                "tacz:attachment{AttachmentId=tacz:extended_mag_2}@4",
+                "tacz:attachment{AttachmentId=tacz:extended_mag_3}@3",
+                "minecraft:iron_ingot*4-8@5",
+                "superbwarfare:primer*2-4@4"
+        ))) {
+            POI_WAREHOUSE.set(POI_WAREHOUSE.getDefault());
+            if (POI_LOOT_ROLLS.get() == 3) POI_LOOT_ROLLS.set(2);
+        } else if (warehouse.stream().anyMatch(line -> line.contains("GunId="))) {
+            POI_WAREHOUSE.set(warehouse.stream().filter(line -> !line.contains("GunId=")).toList());
+        }
+        if (CACHE_AIRDROP.get().stream().anyMatch(line -> line.contains("GunId="))) {
+            java.util.Set<String> legacyAmmo = java.util.Set.of("tacz:ammo{AmmoId=tacz:556x45}*60-120@12", "tacz:ammo{AmmoId=tacz:762x39}*60-120@12", "tacz:ammo{AmmoId=tacz:9mm}*60-120@10");
+            CACHE_AIRDROP.set(CACHE_AIRDROP.get().stream()
+                    .filter(line -> !line.contains("GunId=") && !legacyAmmo.contains(line)).toList());
+            if (AIRDROP_ITEMS.get() == 4) AIRDROP_ITEMS.set(3);
+            if (AIRDROP_FIRST_MINUTE.get() == 30) AIRDROP_FIRST_MINUTE.set(40);
+        }
+        java.util.Set<String> advanced = new java.util.HashSet<>();
+        for (String line : RARE_TECH.getDefault()) advanced.add(lootItemId(line));
+        advanced.add("superbwarfare:monitor");
+        POI_POWER.set(POI_POWER.get().stream().filter(line -> !advanced.contains(lootItemId(line))).toList());
+        CACHE_TOWER.set(CACHE_TOWER.get().stream().filter(line -> !advanced.contains(lootItemId(line))).toList());
+        LOOT_VERSION.set(1);
+        migratePace(event);
+        event.getConfig().save();
+    }
+
+    private static void migratePace(net.minecraftforge.fml.event.config.ModConfigEvent.Loading event) {
+        if (PACE_VERSION.get() >= 2) return;
+        if (PACE_VERSION.get() < 1) migrateOldPace();
+        if (AIRDROP_FIRST_MINUTE.get() == 8) AIRDROP_FIRST_MINUTE.set(3);
+        PACE_VERSION.set(2);
+        event.getConfig().save();
+    }
+
+    private static void migrateOldPace() {
+        if (MATCH_DURATION_MINUTES.get() == 135) MATCH_DURATION_MINUTES.set(45);
+        if (FINAL_DURATION_MINUTES.get() == 15) FINAL_DURATION_MINUTES.set(8);
+        if (REVIVE_STAND_SECONDS.get() == 10) REVIVE_STAND_SECONDS.set(5);
+        if (DOWNED_DURATION_TICKS.get() == 600) DOWNED_DURATION_TICKS.set(360);
+        if (PVP_FREE_SECONDS.get() == 90) PVP_FREE_SECONDS.set(45);
+        if (BEACON_SHIELD_SECONDS.get() == 600) BEACON_SHIELD_SECONDS.set(180);
+        if (AIRDROP_FIRST_MINUTE.get() == 40) AIRDROP_FIRST_MINUTE.set(8);
+        if (AIRDROP_INTERVAL_MINUTES.get() == 25) AIRDROP_INTERVAL_MINUTES.set(9);
+        if (TOWER_HACK_SECONDS.get() == 20) TOWER_HACK_SECONDS.set(12);
+        if (EVENT_FIRST_MINUTE.get() == 15) EVENT_FIRST_MINUTE.set(6);
+        if (BEACON_TIER2_COST.get().equals(List.of("minecraft:iron_ingot*64", "minecraft:copper_ingot*32", "minecraft:redstone*16")))
+            BEACON_TIER2_COST.set(BEACON_TIER2_COST.getDefault());
+        if (BEACON_TIER3_COST.get().equals(List.of("minecraft:iron_block*32", "minecraft:diamond*8", "minecraft:obsidian*32")))
+            BEACON_TIER3_COST.set(BEACON_TIER3_COST.getDefault());
+        if (BEACON_REPAIR_ITEM_COUNT.get() == 8 && BEACON_REPAIR_ITEM.get().equals("minecraft:iron_ingot"))
+            BEACON_REPAIR_ITEM_COUNT.set(5);
+
+    }
+
+    private static String lootItemId(String row) {
+        return row.split("[{*@]", 2)[0].trim();
+    }
+
     private static boolean balancedTechLoot(Object value) {
         if (!(value instanceof String entry)) return false;
         return !entry.contains("sbw_ew_addon:advanced_drone")
@@ -407,15 +518,6 @@ public final class Config {
         ), o -> o instanceof String);
         b.comment("Аирдроп: сбрасывается по расписанию в случайную точку карты, координаты видят все. Только верхушка лута.");
         CACHE_AIRDROP = b.defineList("cacheAirdropBalanced", List.of(
-                "tacz:modern_kinetic_gun{GunId=tacz:ak47}@8",
-                "tacz:modern_kinetic_gun{GunId=tacz:m4a1}@8",
-                "tacz:modern_kinetic_gun{GunId=tacz:scar_l}@7",
-                "tacz:modern_kinetic_gun{GunId=tacz:hk416d}@7",
-                "tacz:modern_kinetic_gun{GunId=tacz:hk_mp5a5}@9",
-                "tacz:modern_kinetic_gun{GunId=tacz:m870}@7",
-                "tacz:ammo{AmmoId=tacz:556x45}*60-120@12",
-                "tacz:ammo{AmmoId=tacz:762x39}*60-120@12",
-                "tacz:ammo{AmmoId=tacz:9mm}*60-120@10",
                 "minecraft:iron_chestplate@7",
                 "minecraft:iron_leggings@7",
                 "minecraft:iron_helmet@8",
@@ -453,11 +555,11 @@ public final class Config {
                 + "на область 100x100 и не зависит от числа игроков или отрядов.");
         CACHES_PER_MILLION = b.defineInRange("resourceCachesPerMillionBlocks", 100.0D, 100.0D, 500.0D);
         CACHES_MAX = b.defineInRange("resourceCachesMaxDense", 512, 512, 2048);
-        b.comment("Аирдропы: сброс в случайную точку карты с координатами для всех. Первый — через airDropFirstMinute минут, дальше каждые airDropIntervalMinutes.");
+        b.comment("Первый аирдроп появляется ближе к центру через airdropFirstMinute минут. Последующие — по всей карте каждые airdropIntervalMinutes. Координаты видят все.");
         AIRDROP_ENABLED = b.define("airdropEnabled", true);
-        AIRDROP_FIRST_MINUTE = b.defineInRange("airdropFirstMinute", 30, 30, 180);
-        AIRDROP_INTERVAL_MINUTES = b.defineInRange("airdropIntervalMinutes", 25, 5, 180);
-        AIRDROP_ITEMS = b.defineInRange("airdropItems", 4, 1, 4);
+        AIRDROP_FIRST_MINUTE = b.defineInRange("airdropFirstMinute", 3, 1, 180);
+        AIRDROP_INTERVAL_MINUTES = b.defineInRange("airdropIntervalMinutes", 9, 5, 180);
+        AIRDROP_ITEMS = b.defineInRange("airdropItems", 3, 1, 4);
         b.comment("Контракты отряда: сколько минут живёт задание до замены. Выполненное платит сразу, отчаянное — вдвое.");
         CONTRACT_MINUTES = b.defineInRange("contractMinutes", 10, 3, 60);
         b.comment("Как часто отряду добавляются новые задания (до трёх открытых).");
@@ -472,7 +574,7 @@ public final class Config {
         b.comment("Предпочтительные дистанции; на картах меньше 600 блоков автоматически уменьшаются, чтобы POI вообще поместились.");
         POI_BASE_DISTANCE = b.defineInRange("preferredBaseDistance", 150, 64, 512);
         POI_SPACING = b.defineInRange("preferredSpacing", 120, 48, 512);
-        POI_LOOT_ROLLS = b.defineInRange("poiLootRolls", 3, 1, 3);
+        POI_LOOT_ROLLS = b.defineInRange("poiLootRolls", 2, 1, 3);
         POI_GAS = b.defineList("gasStationEquipmentBalanced", List.of(
                 "minecraft:bread*2-6@10",
                 "minecraft:apple*2-4@6",
@@ -493,37 +595,17 @@ public final class Config {
                 "minecraft:iron_ingot*2-6@6"
         ), o -> o instanceof String);
         POI_WAREHOUSE = b.defineList("warehouseEquipmentBalanced", List.of(
-                "tacz:modern_kinetic_gun{GunId=tacz:ak47}@6",
-                "tacz:modern_kinetic_gun{GunId=tacz:m4a1}@6",
-                "tacz:modern_kinetic_gun{GunId=tacz:scar_l}@5",
-                "tacz:modern_kinetic_gun{GunId=tacz:hk416d}@5",
-                "tacz:modern_kinetic_gun{GunId=tacz:sks_tactical}@4",
-                "tacz:modern_kinetic_gun{GunId=tacz:vector45}@4",
-                "tacz:modern_kinetic_gun{GunId=tacz:hk_mp5a5}@6",
-                "tacz:modern_kinetic_gun{GunId=tacz:m870}@5",
-                "tacz:ammo{AmmoId=tacz:556x45}*30-60@11",
-                "tacz:ammo{AmmoId=tacz:762x39}*30-60@11",
-                "tacz:ammo{AmmoId=tacz:9mm}*30-60@9",
-                "tacz:ammo{AmmoId=tacz:45acp}*24-48@7",
-                "superbwarfare:us_chest_iotv@6",
-                "superbwarfare:ru_chest_6b43@6",
-                "superbwarfare:ru_helmet_6b47@7",
-                "superbwarfare:us_helmet_pasgt@7",
-                "superbwarfare:ge_helmet_m_35@4",
-                "superbwarfare:armor_plate*1-2@7",
-                "superbwarfare:repair_tool@6",
-                "superbwarfare:medical_kit*1-2@7",
-                "superbwarfare:crowbar@5",
-                "superbwarfare:m18_smoke_grenade*1-2@5",
-                "superbwarfare:parachute@3",
-                "blackchannel:defibrillator@4",
-                "tacz:attachment{AttachmentId=tacz:scope_acog_ta31}@4",
-                "tacz:attachment{AttachmentId=tacz:scope_elcan_4x}@4",
-                "tacz:attachment{AttachmentId=tacz:muzzle_silencer_mirage}@3",
-                "tacz:attachment{AttachmentId=tacz:extended_mag_2}@4",
-                "tacz:attachment{AttachmentId=tacz:extended_mag_3}@3",
-                "minecraft:iron_ingot*4-8@5",
-                "superbwarfare:primer*2-4@4"
+                "minecraft:iron_ingot*4-8@16",
+                "minecraft:copper_ingot*4-8@12",
+                "minecraft:leather*2-5@10",
+                "minecraft:string*2-5@9",
+                "superbwarfare:primer*2-4@8",
+                "superbwarfare:armor_plate@5",
+                "superbwarfare:repair_tool@4",
+                "superbwarfare:medical_kit@7",
+                "superbwarfare:crowbar@3",
+                "superbwarfare:m18_smoke_grenade@4",
+                "tacz:attachment{AttachmentId=tacz:extended_mag_2}@3"
         ), o -> o instanceof String);
         POI_MINE = b.defineList("mineEquipmentBalanced", List.of(
                 "minecraft:diamond_pickaxe@5",
@@ -552,14 +634,9 @@ public final class Config {
                 "sbw_ew_addon:jammer@5",
                 "sbw_ew_addon:direction_finder@7",
                 "sbw_ew_addon:drone_interceptor@5",
-                "sbw_ew_addon:electromagnetic_gun@4",
                 "sbw_ew_addon:phased_array_module*1-2@6",
                 "sbw_ew_addon:fiber_optic_cable*8-24@8",
                 "sbw_ew_addon:drone_net@6",
-                "superbwarfare:monitor@7",
-                "superbwarfare:drone@7",
-                "superbwarfare:thermal_imaging_goggles@3",
-                "electrodynamics:nightvisiongoggles@5",
                 "electrodynamics:electricbaton@5",
                 "electrodynamics:battery*1-2@8",
                 "electrodynamics:circuitbasic*2-4@6",
@@ -569,8 +646,6 @@ public final class Config {
                 "blackchannel:emp_hardening@6",
                 "blackchannel:trace_logger@6",
                 "blackchannel:decoy_beacon@5",
-                "blackchannel:deep_vpn@3",
-                "blackchannel:field_laptop@6",
                 "blackchannel:uplink_rack@4",
                 "blackchannel:signal_jammer@5",
                 "blackchannel:faraday_anchor@5",
@@ -585,21 +660,21 @@ public final class Config {
         b.pop();
 
         b.push("match");
-        b.comment("Полная длительность матча вместе с финалом. По умолчанию 135 минут; допустимо 120–150.");
-        MATCH_DURATION_MINUTES = b.defineInRange("matchDurationMinutes", 135, 120, 150);
+        b.comment("Полная длительность матча вместе с финалом. Включает финал. Для небольшой группы по умолчанию 45 минут.");
+        MATCH_DURATION_MINUTES = b.defineInRange("matchDurationMinutes", 45, 20, 150);
         b.comment("Отсутствие PvP в начале матча, в секундах: игроки не могут ранить друг друга, удар даже не проходит. Мобы, падение, огонь и лава бьют как обычно. Отсчёт от старта матча, 0 — PvP сразу.");
-        PVP_FREE_SECONDS = b.defineInRange("pvpFreeSeconds", 90, 0, 7200);
+        PVP_FREE_SECONDS = b.defineInRange("pvpFreeSeconds", 45, 0, 7200);
         b.comment("Последние минуты общей длительности: респаун отключён, смерть перманентная.");
-        FINAL_DURATION_MINUTES = b.defineInRange("finalDurationMinutes", 15, 5, 30);
+        FINAL_DURATION_MINUTES = b.defineInRange("finalDurationMinutes", 8, 5, 30);
         b.comment("Очки — это не цель катки, а только способ выбрать победителя, если после финала живы несколько отрядов. Цель — сломать все чужие маяки и выжить.");
         SCORE_KILL = b.defineInRange("scoreKill", 2, 0, 100);
         SCORE_BED = b.defineInRange("scoreBed", 3, 0, 100);
         b.comment("Сломанный маяк стоит дорого: это и есть главная цель катки.");
         SCORE_BEACON = b.defineInRange("scoreBeacon", 8, 0, 100);
-        REVIVE_STAND_SECONDS = b.defineInRange("reviveStandSeconds", 10, 3, 60);
-        DOWNED_DURATION_TICKS = b.defineInRange("downedDurationTicks", 600, 200, 1200);
-        b.comment("Сколько секунд от старта маяк отряда нельзя сломать: он стоит в бункере под землёй, а это защита от раннего набега. 0 — без щита.");
-        BEACON_SHIELD_SECONDS = b.defineInRange("beaconShieldSeconds", 600, 0, 7200);
+        REVIVE_STAND_SECONDS = b.defineInRange("reviveStandSeconds", 5, 3, 60);
+        DOWNED_DURATION_TICKS = b.defineInRange("downedDurationTicks", 360, 200, 1200);
+        b.comment("Сколько секунд от старта маяк отряда нельзя сломать: защита от раннего рейда. 0 — без щита.");
+        BEACON_SHIELD_SECONDS = b.defineInRange("beaconShieldSeconds", 180, 0, 7200);
         b.comment("Радиус предупреждения о противнике у маяка. 0 — выключить датчик.");
         BEACON_ALERT_RADIUS = b.defineInRange("beaconAlertRadius", 20, 0, 128);
         b.comment("Минимальная пауза между повторными предупреждениями датчика маяка.");
@@ -612,19 +687,19 @@ public final class Config {
         BEACON_REPAIR_COOLDOWN_SECONDS = b.defineInRange("beaconRepairCooldownSeconds", 30, 0, 300);
         b.comment("Предмет и количество для ремонта одного сегмента.");
         BEACON_REPAIR_ITEM = b.define("beaconRepairItem", "minecraft:iron_ingot");
-        BEACON_REPAIR_ITEM_COUNT = b.defineInRange("beaconRepairItemCount", 8, 1, 64);
+        BEACON_REPAIR_ITEM_COUNT = b.defineInRange("beaconRepairItemCount", 5, 1, 64);
         b.comment("Атомарная стоимость уровней маяка. Формат item*count; уровни усиливают только сам маяк.");
         BEACON_TIER2_COST = b.defineList("beaconTier2Cost",
-                List.of("minecraft:iron_ingot*64", "minecraft:copper_ingot*32", "minecraft:redstone*16"), o -> o instanceof String);
+                List.of("minecraft:iron_ingot*20", "minecraft:copper_ingot*12", "minecraft:redstone*8"), o -> o instanceof String);
         BEACON_TIER3_COST = b.defineList("beaconTier3Cost",
-                List.of("minecraft:iron_block*32", "minecraft:diamond*8", "minecraft:obsidian*32"), o -> o instanceof String);
+                List.of("minecraft:iron_ingot*40", "minecraft:gold_ingot*6", "minecraft:diamond*2"), o -> o instanceof String);
         b.comment("Entity registry IDs ракет, которые снимают один сегмент маяка. Остальные взрывы ядро не повреждают.");
         BEACON_ROCKET_ENTITIES = b.defineList("beaconRocketEntities", List.of(
                 "superbwarfare:rpg_rocket_standard", "superbwarfare:rpg_rocket_tbg",
                 "superbwarfare:javelin_missile", "superbwarfare:small_rocket",
                 "superbwarfare:medium_rocket", "superbwarfare:wire_guide_missile",
                 "superbwarfare:agm_65", "superbwarfare:kh_39"), o -> o instanceof String);
-        b.comment("Смерть забирает расходники: патроны, еду, аптечки, порох и блоки падают сумкой на месте падения, союзник может подобрать. Оружие, броня, терминалы, SIM и крипта остаются.");
+        b.comment("Правила предметов для ранее начатых матчей. В новых матчах сохраняются хотбар и надетая броня.");
         DEATH_DROP_CONSUMABLES = b.define("deathDropConsumables", true);
         b.comment("Дополнительные registry IDs предметов, которые считаются оружием/критическим оборудованием и не выпадают.");
         DEATH_KEEP_ITEMS = b.defineList("deathKeepItems", List.of(
@@ -661,7 +736,7 @@ public final class Config {
         TOWER_COUNT = b.defineInRange("towerCount", 6, 0, 12);
         b.comment("Класть ли на верхнюю площадку вышки контейнер с технологическим лутом.");
         TOWER_LOOT = b.define("towerLoot", true);
-        b.comment("Сколько технологических предметов выдаёт один сундук вышки.");
+        b.comment("Число обычных выдач в сундуке вышки. Редкая техника разыгрывается отдельно.");
         TOWER_LOOT_ROLLS = b.defineInRange("towerTechnologyRolls", 6, 1, 12);
         b.comment("Лут вышки: связь, наблюдение, дроны и РЭБ. Формат как у остальных пулов: предмет*мин-макс@вес.");
         CACHE_TOWER = b.defineList("towerTechnologyLootBalanced", List.of(
@@ -673,16 +748,10 @@ public final class Config {
                 "sbw_ew_addon:fiber_optic_cable*8-24@9",
                 "sbw_ew_addon:drone_net@6",
                 "sbw_ew_addon:drone_interceptor@5",
-                "sbw_ew_addon:electromagnetic_gun@4",
-                "superbwarfare:monitor@8",
-                "superbwarfare:drone@8",
                 "superbwarfare:charging_station@3",
-                "superbwarfare:thermal_imaging_goggles@4",
                 "electrodynamics:battery*1-2@8",
-                "electrodynamics:nightvisiongoggles@4",
                 "electrodynamics:circuitbasic*1-3@6",
                 "blackchannel:burner_phone@8",
-                "blackchannel:field_laptop@7",
                 "blackchannel:battery_cell*1-3@8",
                 "blackchannel:uplink_rack@4",
                 "blackchannel:sigint_dish@4",
@@ -691,8 +760,6 @@ public final class Config {
                 "blackchannel:trace_logger@6",
                 "blackchannel:ids_module@6",
                 "blackchannel:emp_hardening@6",
-                "blackchannel:deep_vpn@3",
-                "blackchannel:satellite_firmware@2",
                 "ballistix:radargun@4",
                 "ballistix:proximitydetector@3"
         ), Config::balancedTechLoot);
@@ -711,7 +778,7 @@ public final class Config {
         b.comment("Металлоискатель: сколько раз его можно использовать до поломки.");
         DETECTOR_USES = b.defineInRange("detectorUses", 40, 1, 500);
         TOWER_CRYPTO_PER_MIN = b.defineInRange("towerCryptoPerMin", 2, 0, 100);
-        TOWER_HACK_SECONDS = b.defineInRange("towerHackSeconds", 20, 2, 120);
+        TOWER_HACK_SECONDS = b.defineInRange("towerHackSeconds", 12, 2, 120);
         TOWER_DISABLE_SECONDS = b.defineInRange("towerDisableSeconds", 300, 10, 3600);
         TOWER_SHOCK_DAMAGE = b.defineInRange("towerShockDamage", 2.0D, 0.0D, 20.0D);
         TOWER_BREAK_DISABLE_SECONDS = b.defineInRange("towerBreakDisableSeconds", 120, 10, 1800);
@@ -725,12 +792,54 @@ public final class Config {
         b.push("events");
         b.comment("События вечера: раз в eventIntervalMinutes канал объявляет ЭМИ-шторм, тишину, аукцион или сводку. false — не проводить.");
         EVENT_ENABLED = b.define("eventsEnabled", true);
-        EVENT_FIRST_MINUTE = b.defineInRange("eventFirstMinute", 15, 1, 180);
+        EVENT_FIRST_MINUTE = b.defineInRange("eventFirstMinute", 6, 1, 180);
         EVENT_INTERVAL_MINUTES = b.defineInRange("eventIntervalMinutes", 12, 5, 180);
         b.comment("Аукцион: раз в катку на рынок выставляется лот, который никто не видит до покупки. Торгуются вслепую.");
         AUCTION_ENABLED = b.define("auctionEnabled", true);
-        b.comment("Узел: терминал в центре карты включается за nodeMinutesBeforeEnd минут до конца финала и даёт очки за удержание. 0 — не включать.");
+        b.comment("Только ранее начатые матчи. Узел: терминал в центре карты включается за nodeMinutesBeforeEnd минут до конца финала и даёт очки за удержание. 0 — не включать.");
         NODE_MINUTES_BEFORE_END = b.defineInRange("nodeMinutesBeforeEnd", 10, 0, 60);
+        b.pop();
+
+        b.push("tempo");
+        PACE_VERSION = b.defineInRange("version", 0, 0, 2);
+        b.pop();
+        b.push("lootBalance");
+        LOOT_VERSION = b.defineInRange("version", 0, 0, 1);
+        WAREHOUSE_CHANCE = b.defineInRange("warehouseGunChance", 15, 0, 100);
+        POWER_CHANCE = b.defineInRange("powerRareChance", 15, 0, 100);
+        TOWER_CHANCE = b.defineInRange("towerRareChance", 30, 0, 100);
+        AIRDROP_CHANCE = b.defineInRange("airdropGunChance", 60, 0, 100);
+        WAREHOUSE_AMMO_MIN = b.defineInRange("warehouseAmmoMin", 6, 0, 64);
+        WAREHOUSE_AMMO_MAX = b.defineInRange("warehouseAmmoMax", 10, 0, 64);
+        AIRDROP_AMMO_MIN = b.defineInRange("airdropAmmoMin", 16, 0, 64);
+        AIRDROP_AMMO_MAX = b.defineInRange("airdropAmmoMax", 32, 0, 64);
+        WAREHOUSE_GUNS = b.defineListAllowEmpty(java.util.List.of("warehouseGuns"), List.of(
+                "tacz:modern_kinetic_gun{GunId=tacz:glock_17}@1",
+                "tacz:modern_kinetic_gun{GunId=tacz:m1911}@1"
+        ), Config::balancedAirdropLoot);
+        RARE_TECH = b.defineListAllowEmpty(java.util.List.of("advancedEquipment"), List.of(
+                "superbwarfare:drone@5",
+                "superbwarfare:thermal_imaging_goggles@4",
+                "electrodynamics:nightvisiongoggles@5",
+                "blackchannel:deep_vpn@4",
+                "blackchannel:satellite_firmware@2",
+                "blackchannel:field_laptop@6",
+                "sbw_ew_addon:electromagnetic_gun@3"
+        ), Config::balancedTechLoot);
+        AIRDROP_GUNS = b.defineListAllowEmpty(java.util.List.of("airdropGuns"), List.of(
+                "tacz:modern_kinetic_gun{GunId=tacz:ak47}@8",
+                "tacz:modern_kinetic_gun{GunId=tacz:m4a1}@8",
+                "tacz:modern_kinetic_gun{GunId=tacz:scar_l}@7",
+                "tacz:modern_kinetic_gun{GunId=tacz:hk416d}@7",
+                "tacz:modern_kinetic_gun{GunId=tacz:hk_mp5a5}@9",
+                "tacz:modern_kinetic_gun{GunId=tacz:m870}@7"
+        ), Config::balancedAirdropLoot);
+        b.pop();
+        b.push("shop");
+        for (var entry : dev.blackchannel.logic.Catalog.products()) {
+            SHOP_PRICES.put(entry.id(), b.defineInRange(entry.id() + "Price", entry.price(), 1, 5000));
+            SHOP_COUNTS.put(entry.id(), b.defineInRange(entry.id() + "Count", entry.count(), 1, 64));
+        }
         b.pop();
 
         SPEC = b.build();

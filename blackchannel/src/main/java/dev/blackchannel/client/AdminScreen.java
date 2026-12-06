@@ -21,6 +21,7 @@ public class AdminScreen extends Screen {
     private static final int W = 320;
     private static final int H = 232;
 
+    private final Ui.Navigation navigation = new Ui.Navigation();
     private final List<Ui.Hit> hits = new ArrayList<>();
     private EditBox sizeBox;
     private int tab;
@@ -34,12 +35,13 @@ public class AdminScreen extends Screen {
     protected void init() {
         int x = this.width / 2 - W / 2;
         int y = this.height / 2 - H / 2;
+        String draft = sizeBox == null ? String.valueOf(ClientState.matchSize > 0 ? ClientState.matchSize : 1000) : sizeBox.getValue();
         sizeBox = new EditBox(this.font, x + 52, y + 72, 28, 10, Component.empty());
         sizeBox.setMaxLength(5);
         sizeBox.setBordered(false);
         sizeBox.setTextColor(Ui.AMBER);
         sizeBox.setFilter(text -> text.isEmpty() || text.chars().allMatch(Character::isDigit));
-        sizeBox.setValue("1000");
+        sizeBox.setValue(draft);
         addRenderableWidget(sizeBox);
     }
 
@@ -76,10 +78,12 @@ public class AdminScreen extends Screen {
             default -> checklist(g, x, y);
         }
         String hint = Ui.t("screen.blackchannel.admin.hint");
-        g.drawString(this.font, hint, x + 8, y + H - 22, 0xFF3E4A46, false);
+        g.drawString(this.font, Ui.trim(font, hint, W - 16), x + 8, y + H - 22, Ui.MUTED, false);
         for (var renderable : renderables) {
             if (tab == 0) renderable.render(g, mx, my, pt);
         }
+        navigation.field(hits, sizeBox, "sizeBox");
+        navigation.draw(g, hits);
         Ui.tips(g, this.font, hits, mx, my);
     }
 
@@ -99,10 +103,10 @@ public class AdminScreen extends Screen {
         int w = (W - 16 - 8) / 3;
         Ui.button(g, this.font, hits, x + 8, ly, w, 14, Ui.t("screen.blackchannel.admin.center"),
                 Ui.t("screen.blackchannel.admin.center_tip"), false, "admin.center", "");
-        Ui.button(g, this.font, hits, x + 8 + w + 4, ly, w, 14, Ui.t("screen.blackchannel.admin.start"), null,
-                ClientState.matchActive, "admin.start", "");
-        Ui.button(g, this.font, hits, x + 8 + (w + 4) * 2, ly, w, 14, Ui.t("screen.blackchannel.admin.stop"), null,
-                false, "admin.stop", "");
+        Ui.buttonEnabled(g, this.font, hits, x + 8 + w + 4, ly, w, 14, Ui.t("screen.blackchannel.admin.start"), null,
+                !ClientState.matchActive, "admin.start", "");
+        Ui.buttonEnabled(g, this.font, hits, x + 8 + (w + 4) * 2, ly, w, 14, Ui.t("screen.blackchannel.admin.stop"), null,
+                ClientState.matchActive, "admin.stop", "");
         ly += 18;
         g.drawString(this.font, Ui.t("screen.blackchannel.admin.size"), x + 8, ly + 2, Ui.MUTED, false);
         Ui.button(g, this.font, hits, x + 84, ly, 40, 12, "1000", false, "admin.size", "1000");
@@ -128,12 +132,12 @@ public class AdminScreen extends Screen {
         g.drawString(this.font, Ui.t("screen.blackchannel.admin.scores"), x + 8, ly, Ui.MUTED, false);
         ly += 11;
         if (ClientState.teamScores.isEmpty()) {
-            g.drawString(this.font, Ui.t("screen.blackchannel.admin.no_teams"), x + 8, ly, 0xFF3E4A46, false);
+            g.drawString(this.font, Ui.t("screen.blackchannel.admin.no_teams"), x + 8, ly, Ui.MUTED, false);
         } else {
             int i = 0;
             for (ClientState.TeamScore score : ClientState.teamScores.values()) {
                 if (ly > y + H - 34) break;
-                String label = Teams.nameOf(score.code) + "  " + score.score;
+                String label = score.label + "  " + score.score;
                 String right = score.alive + "/" + score.total;
                 Ui.row(g, this.font, x + 8, ly, W - 16, 11, label, right, false, Ui.TEXT);
                 ly += 12;
@@ -146,6 +150,8 @@ public class AdminScreen extends Screen {
 
     private void locations(GuiGraphics g, int x, int y) {
         int ly = y + 54;
+        g.drawString(font, Ui.t("bc.admin.landmarks"), x + 8, ly, Ui.EDGE, false);
+        ly += 14;
         int w4 = (W - 16 - 12) / 4;
         Ui.button(g, this.font, hits, x + 8, ly, w4, 14, Ui.t("screen.blackchannel.admin.loc.gas"),
                 null, false, "admin.tpcycle", "poi:gas");
@@ -221,7 +227,7 @@ public class AdminScreen extends Screen {
         for (Teams.Team team : Teams.ALL) {
             int bx = x + 8 + (i % 4) * (w + 4);
             int by = ly + (i / 4) * 18;
-            Ui.button(g, this.font, hits, bx, by, w, 14, team.name(), null, team.id().equals(ClientState.crew), "admin.team", team.id());
+            Ui.button(g, this.font, hits, bx, by, w, 14, Ui.teamName(team.id()), null, team.id().equals(ClientState.crew), "admin.team", team.id());
             i++;
         }
         ly += 40;
@@ -254,15 +260,34 @@ public class AdminScreen extends Screen {
             ly += 10;
         }
         String more = (scroll + 1) + "/" + Math.max(1, lines.size());
-        g.drawString(this.font, more, x + W - 8 - this.font.width(more), y + H - 34, 0xFF3E4A46, false);
+        g.drawString(this.font, more, x + W - 8 - this.font.width(more), y + H - 34, Ui.MUTED, false);
     }
 
     // ---------- ввод ----------
 
     @Override
+    public boolean keyPressed(int key, int scan, int mods) {
+        if (key == 258) {
+            if (getFocused() != null) setFocused(null);
+        }
+        if (sizeBox == null || !sizeBox.isFocused()) {
+            if (navigation.key(hits, key, mods, hit -> mouseClicked(hit.x() + 1, hit.y() + 1, 0))) return true;
+        }
+        return super.keyPressed(key, scan, mods);
+    }
+
+    @Override
     public boolean mouseClicked(double mx, double my, int button) {
+        navigation.clear();
+        if (button != 0) return super.mouseClicked(mx, my, button);
         for (Ui.Hit hit : hits) {
             if (!Ui.inside(mx, my, hit.x(), hit.y(), hit.w(), hit.h())) continue;
+            if ("field".equals(hit.action())) {
+                var field = sizeBox;
+                setFocused(field);
+                field.mouseClicked(mx, my, button);
+                return true;
+            }
             if ("tab".equals(hit.action())) {
                 tab = Integer.parseInt(hit.arg());
                 scroll = 0;
@@ -273,6 +298,7 @@ public class AdminScreen extends Screen {
                 send("admin.size", sizeBox == null ? "1000" : sizeBox.getValue());
                 return true;
             }
+            if ("admin.size".equals(hit.action())) sizeBox.setValue(hit.arg());
             send(hit.action(), hit.arg());
             return true;
         }

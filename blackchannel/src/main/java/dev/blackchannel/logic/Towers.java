@@ -110,7 +110,7 @@ public final class Towers {
             }
             if (status == Minigame.CHUNK_READY) {
                 level.getChunk(x >> 4, z >> 4);
-                int minBase = attempt < ATTEMPTS / 2 ? 180 : 110;
+                int minBase = attempt < ATTEMPTS / 2 ? Math.min(180, size / 5) : Math.min(110, size / 8);
                 int maxSlope = attempt < ATTEMPTS * 3 / 4 ? 3 : 7;
                 int[][] offsets = {{0, 0}, {-3, -3}, {3, 3}, {-3, 3}, {3, -3}};
                 for (int[] offset : offsets) {
@@ -150,6 +150,9 @@ public final class Towers {
     private static BlockPos groundAt(ServerLevel level, MatchData match, int x, int z, int minBase,
                                      double spacing, int maxSlope) {
         if (nearBase(match, x, z, minBase)) return null;
+        for (MatchData.PoiInfo poi : match.pois) {
+            if (Math.hypot(poi.pos.getX() - x, poi.pos.getZ() - z) < 28) return null;
+        }
         for (BlockPos t : match.towers) {
             if (Math.hypot(t.getX() - x, t.getZ() - z) < spacing) return null;
         }
@@ -231,7 +234,7 @@ public final class Towers {
         for (int dy = 1; dy <= HEIGHT; dy++) {
             for (int dx = -1; dx <= 1; dx++) {
                 for (int dz = -1; dz <= 1; dz++) {
-                    boolean wall = dx != 0 || dz != 0;
+                    boolean wall = (dx != 0 || dz != 0) && !entrance(dx, dy, dz);
                     set(level, x + dx, y + dy, z + dz, wall ? brick : air);
                 }
             }
@@ -261,6 +264,7 @@ public final class Towers {
         if (Config.TOWER_LOOT.get()) {
             if (level.getBlockEntity(chest) instanceof net.minecraft.world.level.block.entity.ChestBlockEntity box) {
                 box.getPersistentData().putString("bcLootPool", "tower");
+                box.getPersistentData().putBoolean("bcRare", LootDraw.rewardChest(Config.TOWER_CHANCE.get(), 1, level.getRandom()::nextInt) == 0);
                 box.setChanged();
             }
             Minigame.queueTowerLoot(chest);
@@ -368,10 +372,15 @@ public final class Towers {
         return shaft || deck || rail || terminal || chest || mast;
     }
 
+    private static boolean entrance(int dx, int dy, int dz) {
+        return dx == 1 && dz == 0 && dy >= 1 && dy <= 2;
+    }
+
     private static BlockState expectedTowerPart(MatchData match, MatchData.TowerInfo info, BlockPos pos) {
         int dx = pos.getX() - info.pos.getX();
         int dy = pos.getY() - info.pos.getY();
         int dz = pos.getZ() - info.pos.getZ();
+        if (entrance(dx, dy, dz)) return Blocks.AIR.defaultBlockState();
         if (dy >= 1 && dy <= HEIGHT && Math.abs(dx) <= 1 && Math.abs(dz) <= 1) {
             return dx == 0 && dz == 0
                     ? Blocks.LADDER.defaultBlockState().setValue(net.minecraft.world.level.block.LadderBlock.FACING, Direction.EAST)
@@ -410,7 +419,9 @@ public final class Towers {
                     BlockPos pos = base.offset(dx, dy, dz);
                     if (!isTowerPart(base, pos) || !level.isLoaded(pos)) continue;
                     BlockState expected = expectedTowerPart(match, info, pos);
-                    if (expected.isAir() || level.getBlockState(pos).equals(expected)) continue;
+                    BlockState current = level.getBlockState(pos);
+                    if (current.equals(expected)) continue;
+                    if (expected.isAir() && !(entrance(dx, dy, dz) && current.is(Blocks.STONE_BRICKS))) continue;
                     level.setBlock(pos, expected, 3);
                     if (expected.is(Blocks.CHEST) && level.getBlockEntity(pos) instanceof net.minecraft.world.level.block.entity.ChestBlockEntity box) {
                         box.getPersistentData().putBoolean("bcLoot", true);
@@ -446,10 +457,9 @@ public final class Towers {
             return true;
         }
         if (crew.equals(info.owner)) {
-            player.displayClientMessage(Msg.paint(Component.translatable("blackchannel.tower.own", info.owner)), true);
+            player.displayClientMessage(Msg.paint(Component.translatable("blackchannel.tower.own", Minigame.teamLabel(server, crew))), true);
             return true;
         }
-        // Владеем без взлома 20с (с эксплойтом 12с). Шум 60 на 400 — все в радиусе видят.
         boolean hasExploit = hasExploit(player);
         int need = Config.TOWER_HACK_SECONDS.get() * 20;
         if (hasExploit) need = Math.max(40, need * 3 / 5);
@@ -488,7 +498,7 @@ public final class Towers {
         ServerLevel level = Ops.levelOf(server, match.dim);
         long now = level == null ? server.overworld().getGameTime() : level.getGameTime();
         info.nextCryptoTick = now + 1200;
-        info.nextSectorTick = now + Config.TOWER_SECTOR_SECONDS.get() * 20L;
+        info.nextSectorTick = now;
         match.setDirty();
         // очки за захват
         match.addScore(crew, 5);
@@ -503,7 +513,7 @@ public final class Towers {
             level.setBlock(beacon, colored, 3);
         }
         String name = capturer == null ? "?" : capturer.getGameProfile().getName();
-        Component msg = Msg.paint(Component.translatable("blackchannel.tower.captured", name, crew));
+        Component msg = Msg.paint(Component.translatable("blackchannel.tower.captured", name, Minigame.teamLabel(server, crew)));
         for (ServerPlayer p : server.getPlayerList().getPlayers()) p.sendSystemMessage(msg);
         Announcer.voiceAll(server, "tower_captured");
     }
@@ -573,13 +583,14 @@ public final class Towers {
                 String source = "passive:" + info.pos.asLong();
                 StrategicMap.beginScan(match, info.owner, source, now);
                 for (ServerPlayer enemy : server.getPlayerList().getPlayers()) {
-                    if (enemy.serverLevel() != level) continue;
+                    if (enemy.serverLevel() != level || enemy.isSpectator()) continue;
                     String eCrew = match.playerCrew.getOrDefault(enemy.getUUID(), "");
                     if (eCrew.equals(info.owner) || eCrew.isEmpty()) continue;
                     if (enemy.distanceToSqr(info.pos.getX(), enemy.getY(), info.pos.getZ()) > (long) r * r) continue;
                     if (match.permanentDead.contains(enemy.getUUID())) continue;
                     StrategicMap.recordPlayer(match, info.owner, enemy.blockPosition(), now, source);
                 }
+                scanDecoys(match, info.owner, info.pos, r, now, source);
                 for (var beacon : match.teamBeacons.entrySet()) {
                     if (beacon.getKey().equals(info.owner) || beacon.getValue().distSqr(info.pos) > (long) r * r) continue;
                     StrategicMap.recordBeacon(match, info.owner, beacon.getValue(), now, source);
@@ -1267,6 +1278,17 @@ public final class Towers {
         ModNetwork.sendCam(player, false, 0, 0, 0, 0f, 0f, 0);
     }
 
+    private static void scanDecoys(MatchData match, String crew, BlockPos origin,
+                                   int radius, long now, String source) {
+        if (!match.fieldRules) return;
+        match.decoys.forEach((pos, decoy) -> {
+            if (decoy.active(now) && !crew.equals(match.playerCrew.get(decoy.owner()))
+                    && pos.distSqr(origin) <= (long) radius * radius) {
+                StrategicMap.recordBeacon(match, crew, pos, now, source);
+            }
+        });
+    }
+
     public static void scan(ServerPlayer player, dev.blackchannel.data.NetData.Profile profile) {
         MinecraftServer server = player.getServer();
         MatchData match = MatchData.get(server);
@@ -1283,7 +1305,7 @@ public final class Towers {
         MatchData.TowerInfo owned = null;
         double best = Double.MAX_VALUE;
         for (MatchData.TowerInfo info : match.towerInfos) {
-            if (!crew.equals(info.owner) || info.disabledUntil > now) continue;
+            if (crew.isEmpty() || !crew.equals(info.owner) || info.disabledUntil > now) continue;
             double distance = horizontalDistanceSqr(player.position(), info.pos);
             if (distance < best) { best = distance; owned = info; }
         }
@@ -1294,13 +1316,14 @@ public final class Towers {
         int r = Config.TOWER_SECTOR_RADIUS.get();
         StrategicMap.beginScan(match, crew, "active", now);
         for (ServerPlayer enemy : server.getPlayerList().getPlayers()) {
-            if (enemy==player) continue;
+            if (enemy == player || enemy.isSpectator() || !match.playerCrew.containsKey(enemy.getUUID())) continue;
             if (enemy.serverLevel() != level) continue;
             if (crew.equals(match.playerCrew.getOrDefault(enemy.getUUID(), ""))) continue;
             if (enemy.distanceToSqr(owned.pos.getX(), enemy.getY(), owned.pos.getZ()) > (long)r*r) continue;
             if (match.permanentDead.contains(enemy.getUUID())) continue;
             StrategicMap.recordPlayer(match, crew, enemy.blockPosition(), now, "active");
         }
+        scanDecoys(match, crew, owned.pos, r, now, "active");
         for (var beacon : match.teamBeacons.entrySet()) {
             if (beacon.getKey().equals(crew) || beacon.getValue().distSqr(owned.pos) > (long) r * r) continue;
             StrategicMap.recordBeacon(match, crew, beacon.getValue(), now, "active");

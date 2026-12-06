@@ -128,7 +128,7 @@
 	#Поздняя волна: крупные сырьевые стаки и редкие компоненты финальных проектов, но не готовое оружие.
 	cacheLateResourcesDense = ["minecraft:iron_ingot*20-36@18", "minecraft:raw_iron*6-12@4", "minecraft:copper_ingot*28-48@20", "minecraft:raw_copper*6-14@8", "minecraft:redstone*22-36@18", "minecraft:lapis_lazuli*12-22@9", "minecraft:gold_ingot*9-18@9", "minecraft:gunpowder*18-30@20", "minecraft:quartz*8-16@8", "minecraft:amethyst_shard*5-10@7", "minecraft:diamond*1-3@3", "minecraft:ender_eye*1-3@4", "minecraft:netherite_scrap*1-2@2", "electrodynamics:dustsulfur*12-22@8", "electrodynamics:dustniter*12-22@8", "electrodynamics:platesteel*6-12@6", "electrodynamics:circuitbasic*3-6@5", "electrodynamics:circuitadvanced*2-4@6", "electrodynamics:circuitelite*1-2@3", "electrodynamics:lithiumbattery*1-2@3", "electrodynamics:platehslasteel*2-5@4", "electrodynamics:platetitaniumcarbide*1-3@2", "electrodynamics:motor*1-2@4", "superbwarfare:rare_material_pack*1-2@5", "superbwarfare:epic_material_pack@2", "superbwarfare:grain*3-7@5", "superbwarfare:fusee*1-2@3", "superbwarfare:intelligent_chip*1-2@4", "superbwarfare:seeker*1-2@4", "superbwarfare:missile_engine*1-2@4", "superbwarfare:cannon_core@2", "superbwarfare:laser_unit*1-2@2", "superbwarfare:medium_battery_pack@3", "superbwarfare:high_energy_explosives*2-5@5", "superbwarfare:he_head@2"]
 	#Аирдроп: сбрасывается по расписанию в случайную точку карты, координаты видят все. Только верхушка лута.
-	cacheAirdropBalanced = ["tacz:modern_kinetic_gun{GunId=tacz:ak47}@8", "tacz:modern_kinetic_gun{GunId=tacz:m4a1}@8", "tacz:modern_kinetic_gun{GunId=tacz:scar_l}@7", "tacz:modern_kinetic_gun{GunId=tacz:hk416d}@7", "tacz:modern_kinetic_gun{GunId=tacz:hk_mp5a5}@9", "tacz:modern_kinetic_gun{GunId=tacz:m870}@7", "tacz:ammo{AmmoId=tacz:556x45}*60-120@12", "tacz:ammo{AmmoId=tacz:762x39}*60-120@12", "tacz:ammo{AmmoId=tacz:9mm}*60-120@10", "minecraft:iron_chestplate@7", "minecraft:iron_leggings@7", "minecraft:iron_helmet@8", "minecraft:shield@6", "superbwarfare:medical_kit*2-3@10", "superbwarfare:repair_tool@8", "superbwarfare:armor_plate*1-2@7", "superbwarfare:primer*3-5@6", "electrodynamics:circuitbasic*3-5@6", "electrodynamics:ingotlead*6-10@6", "blackchannel:battery_cell*3-5@6", "minecraft:iron_ingot*16-32@6"]
+	cacheAirdropBalanced = ["minecraft:iron_chestplate@7", "minecraft:iron_leggings@7", "minecraft:iron_helmet@8", "minecraft:shield@6", "superbwarfare:medical_kit*2-3@10", "superbwarfare:repair_tool@8", "superbwarfare:armor_plate*1-2@7", "superbwarfare:primer*3-5@6", "electrodynamics:circuitbasic*3-5@6", "electrodynamics:ingotlead*6-10@6", "blackchannel:battery_cell*3-5@6", "minecraft:iron_ingot*16-32@6"]
 	#Лут в чужие сундуки и данжи внутри зоны: небольшие стаки сырья, без готовой экипировки.
 	cacheDungeonResources = ["minecraft:bread*1-4@12", "minecraft:iron_ingot*2-6@10", "minecraft:copper_ingot*3-8@10", "minecraft:redstone*2-8@8", "minecraft:gunpowder*1-3@8", "minecraft:lapis_lazuli*2-5@6", "minecraft:gold_ingot*1-3@5", "minecraft:quartz*1-4@5", "minecraft:amethyst_shard*1-3@4"]
 	#Сколько предметов выпадает в одном схроне: случайное число от минимума до максимума.
@@ -146,14 +146,15 @@
 	resourceCachesPerMillionBlocks = 100.0
 	#Range: 512 ~ 2048
 	resourceCachesMaxDense = 512
-	#Аирдропы: сброс в случайную точку карты с координатами для всех. Первый — через airDropFirstMinute минут, дальше каждые airDropIntervalMinutes.
+	#Первый аирдроп появляется ближе к центру через airdropFirstMinute минут. Последующие — по всей карте каждые airdropIntervalMinutes. Координаты видят все.
 	airdropEnabled = true
-	#Range: 30 ~ 180
-	airdropFirstMinute = 40
+	#Range: 1 ~ 180
+	airdropFirstMinute = 3
 	#Range: 5 ~ 180
-	airdropIntervalMinutes = 25
+	airdropIntervalMinutes = 9
 	#Range: 1 ~ 4
-	airdropItems = 4
+	#Обычные выдачи в аирдропе. Оружейный комплект разыгрывается отдельно.
+	airdropItems = 3
 	#Контракты отряда: сколько минут живёт задание до замены. Выполненное платит сразу, отчаянное — вдвое.
 	#Range: 3 ~ 60
 	contractMinutes = 8
@@ -173,25 +174,26 @@
 	#Range: 48 ~ 512
 	preferredSpacing = 120
 	#Range: 1 ~ 3
-	poiLootRolls = 3
+	#Обычные выдачи в каждом сундуке здания. Редкая награда разыгрывается один раз на всё здание.
+	poiLootRolls = 2
 	gasStationEquipmentBalanced = ["minecraft:bread*2-6@10", "minecraft:apple*2-4@6", "minecraft:cooked_beef*1-3@4", "blackchannel:battery_cell*2-4@10", "superbwarfare:charging_station@5", "electrodynamics:battery*1-2@8", "voltaic:wrench@7", "electrodynamics:motor*1-2@6", "electrodynamics:coil*2-5@6", "electrodynamics:platecopper*2-5@5", "minecraft:coal*4-10@8", "superbwarfare:m18_smoke_grenade*1-2@6", "superbwarfare:medical_kit@6", "sbw_ew_addon:radio@7", "blackchannel:burner_phone@6", "blackchannel:burner_sim*1-2@7", "minecraft:iron_ingot*2-6@6"]
-	warehouseEquipmentBalanced = ["tacz:modern_kinetic_gun{GunId=tacz:ak47}@6", "tacz:modern_kinetic_gun{GunId=tacz:m4a1}@6", "tacz:modern_kinetic_gun{GunId=tacz:scar_l}@5", "tacz:modern_kinetic_gun{GunId=tacz:hk416d}@5", "tacz:modern_kinetic_gun{GunId=tacz:sks_tactical}@4", "tacz:modern_kinetic_gun{GunId=tacz:vector45}@4", "tacz:modern_kinetic_gun{GunId=tacz:hk_mp5a5}@6", "tacz:modern_kinetic_gun{GunId=tacz:m870}@5", "tacz:ammo{AmmoId=tacz:556x45}*30-60@11", "tacz:ammo{AmmoId=tacz:762x39}*30-60@11", "tacz:ammo{AmmoId=tacz:9mm}*30-60@9", "tacz:ammo{AmmoId=tacz:45acp}*24-48@7", "superbwarfare:us_chest_iotv@6", "superbwarfare:ru_chest_6b43@6", "superbwarfare:ru_helmet_6b47@7", "superbwarfare:us_helmet_pasgt@7", "superbwarfare:ge_helmet_m_35@4", "superbwarfare:armor_plate*1-2@7", "superbwarfare:repair_tool@6", "superbwarfare:medical_kit*1-2@7", "superbwarfare:crowbar@5", "superbwarfare:m18_smoke_grenade*1-2@5", "superbwarfare:parachute@3", "blackchannel:defibrillator@4", "tacz:attachment{AttachmentId=tacz:scope_acog_ta31}@4", "tacz:attachment{AttachmentId=tacz:scope_elcan_4x}@4", "tacz:attachment{AttachmentId=tacz:muzzle_silencer_mirage}@3", "tacz:attachment{AttachmentId=tacz:extended_mag_2}@4", "tacz:attachment{AttachmentId=tacz:extended_mag_3}@3", "minecraft:iron_ingot*4-8@5", "superbwarfare:primer*2-4@4"]
+	warehouseEquipmentBalanced = ["minecraft:iron_ingot*4-8@16", "minecraft:copper_ingot*4-8@12", "minecraft:leather*2-5@10", "minecraft:string*2-5@9", "superbwarfare:primer*2-4@8", "superbwarfare:armor_plate@5", "superbwarfare:repair_tool@4", "superbwarfare:medical_kit@7", "superbwarfare:crowbar@3", "superbwarfare:m18_smoke_grenade@4", "tacz:attachment{AttachmentId=tacz:extended_mag_2}@3"]
 	mineEquipmentBalanced = ["minecraft:diamond_pickaxe@5", "minecraft:iron_pickaxe@8", "blackchannel:metal_detector@9", "electrodynamics:seismicscanner@6", "electrodynamics:electricdrill@4", "nuclearscience:geigercounter@5", "nuclearscience:antidote*1-2@5", "nuclearscience:iodinetablet*2-4@4", "voltaic:wrench@5", "superbwarfare:defuser@4", "superbwarfare:military_shovel@4", "ballistix:proximitydetector@4", "ballistix:defuser@4", "minecraft:raw_iron*4-8@8", "minecraft:raw_copper*4-8@8", "minecraft:raw_gold*2-4@5", "minecraft:gunpowder*4-8@6", "electrodynamics:ingotlead*1-3@4", "minecraft:torch*8-16@6"]
-	powerStationEquipmentBalanced = ["sbw_ew_addon:radio@8", "sbw_ew_addon:portable_jammer@7", "sbw_ew_addon:jammer@5", "sbw_ew_addon:direction_finder@7", "sbw_ew_addon:drone_interceptor@5", "sbw_ew_addon:electromagnetic_gun@4", "sbw_ew_addon:phased_array_module*1-2@6", "sbw_ew_addon:fiber_optic_cable*8-24@8", "sbw_ew_addon:drone_net@6", "superbwarfare:monitor@7", "superbwarfare:drone@7", "superbwarfare:thermal_imaging_goggles@3", "electrodynamics:nightvisiongoggles@5", "electrodynamics:electricbaton@5", "electrodynamics:battery*1-2@8", "electrodynamics:circuitbasic*2-4@6", "electrodynamics:coil*2-4@6", "blackchannel:battery_cell*2-5@8", "blackchannel:ids_module@6", "blackchannel:emp_hardening@6", "blackchannel:trace_logger@6", "blackchannel:decoy_beacon@5", "blackchannel:deep_vpn@3", "blackchannel:field_laptop@6", "blackchannel:uplink_rack@4", "blackchannel:signal_jammer@5", "blackchannel:faraday_anchor@5", "blackchannel:sigint_dish@3", "ballistix:radargun@4", "ballistix:proximitydetector@3"]
+	powerStationEquipmentBalanced = ["sbw_ew_addon:radio@8", "sbw_ew_addon:portable_jammer@7", "sbw_ew_addon:jammer@5", "sbw_ew_addon:direction_finder@7", "sbw_ew_addon:drone_interceptor@5", "sbw_ew_addon:phased_array_module*1-2@6", "sbw_ew_addon:fiber_optic_cable*8-24@8", "sbw_ew_addon:drone_net@6", "electrodynamics:electricbaton@5", "electrodynamics:battery*1-2@8", "electrodynamics:circuitbasic*2-4@6", "electrodynamics:coil*2-4@6", "blackchannel:battery_cell*2-5@8", "blackchannel:ids_module@6", "blackchannel:emp_hardening@6", "blackchannel:trace_logger@6", "blackchannel:decoy_beacon@5", "blackchannel:uplink_rack@4", "blackchannel:signal_jammer@5", "blackchannel:faraday_anchor@5", "blackchannel:sigint_dish@3", "ballistix:radargun@4", "ballistix:proximitydetector@3"]
 
 [world]
 	rumors = false
 
 [match]
-	#Полная длительность матча вместе с финалом. По умолчанию 135 минут; допустимо 120–150.
-	#Range: 120 ~ 150
-	matchDurationMinutes = 135
+	#Полная длительность матча вместе с финалом. Для небольшой группы по умолчанию 45 минут.
+	#Range: 20 ~ 150
+	matchDurationMinutes = 45
 	#Отсутствие PvP в начале матча, в секундах: игроки не могут ранить друг друга, удар даже не проходит. Мобы, падение, огонь и лава бьют как обычно. Отсчёт от старта матча, 0 — PvP сразу.
 	#Range: 0 ~ 7200
-	pvpFreeSeconds = 90
+	pvpFreeSeconds = 45
 	#Последние минуты общей длительности: респаун отключён, смерть перманентная.
 	#Range: 5 ~ 30
-	finalDurationMinutes = 15
+	finalDurationMinutes = 8
 	#Очки — это не цель катки, а только способ выбрать победителя, если после финала живы несколько отрядов. Цель — сломать все чужие маяки и выжить.
 	#Range: 0 ~ 100
 	scoreKill = 2
@@ -201,12 +203,12 @@
 	#Range: 0 ~ 100
 	scoreBeacon = 8
 	#Range: 3 ~ 60
-	reviveStandSeconds = 10
+	reviveStandSeconds = 5
 	#Range: 200 ~ 1200
-	downedDurationTicks = 600
-	#Сколько секунд от старта маяк отряда нельзя сломать: он стоит в бункере под землёй, а это защита от раннего набега. 0 — без щита.
+	downedDurationTicks = 360
+	#Сколько секунд от старта маяк отряда нельзя сломать: защита от раннего рейда. 0 — без щита.
 	#Range: 0 ~ 7200
-	beaconShieldSeconds = 600
+	beaconShieldSeconds = 180
 	#Радиус предупреждения о противнике у маяка. 0 — выключить датчик.
 	#Range: 0 ~ 128
 	beaconAlertRadius = 20
@@ -225,13 +227,13 @@
 	#Предмет и количество для ремонта одного сегмента.
 	beaconRepairItem = "minecraft:iron_ingot"
 	#Range: 1 ~ 64
-	beaconRepairItemCount = 8
+	beaconRepairItemCount = 5
 	#Атомарная стоимость уровней маяка. Формат item*count; уровни усиливают только сам маяк.
-	beaconTier2Cost = ["minecraft:iron_ingot*64", "minecraft:copper_ingot*32", "minecraft:redstone*16"]
-	beaconTier3Cost = ["minecraft:iron_block*32", "minecraft:diamond*8", "minecraft:obsidian*32"]
+	beaconTier2Cost = ["minecraft:iron_ingot*20", "minecraft:copper_ingot*12", "minecraft:redstone*8"]
+	beaconTier3Cost = ["minecraft:iron_ingot*40", "minecraft:gold_ingot*6", "minecraft:diamond*2"]
 	#Entity registry IDs ракет, которые снимают один сегмент маяка. Остальные взрывы ядро не повреждают.
 	beaconRocketEntities = ["superbwarfare:rpg_rocket_standard", "superbwarfare:rpg_rocket_tbg", "superbwarfare:javelin_missile", "superbwarfare:small_rocket", "superbwarfare:medium_rocket", "superbwarfare:wire_guide_missile", "superbwarfare:agm_65", "superbwarfare:kh_39"]
-	#Смерть забирает расходники: патроны, еду, аптечки, порох и блоки падают сумкой на месте падения, союзник может подобрать. Оружие, броня, терминалы, SIM и крипта остаются.
+	#Правила предметов для ранее начатых матчей. В новых матчах сохраняются хотбар и надетая броня.
 	deathDropConsumables = true
 	#Дополнительные registry IDs предметов, которые считаются оружием/критическим оборудованием и не выпадают.
 	deathKeepItems = ["tacz:modern_kinetic_gun", "tacz:attachment", "blackchannel:burner_phone", "blackchannel:field_laptop", "blackchannel:defibrillator", "ballistix:rocketlauncher", "ballistix:radargun", "sbw_ew_addon:electromagnetic_gun"]
@@ -269,11 +271,11 @@
 	towerCount = 3
 	#Класть ли на верхнюю площадку вышки контейнер с технологическим лутом.
 	towerLoot = true
-	#Сколько технологических предметов выдаёт один сундук вышки.
+	#Число обычных выдач в сундуке вышки. Редкая техника разыгрывается отдельно.
 	#Range: 1 ~ 12
 	towerTechnologyRolls = 6
 	#Лут вышки: связь, наблюдение, дроны и РЭБ. Формат как у остальных пулов: предмет*мин-макс@вес.
-	towerTechnologyLootBalanced = ["sbw_ew_addon:radio*1-2@12", "sbw_ew_addon:portable_jammer@8", "sbw_ew_addon:direction_finder@8", "sbw_ew_addon:jammer@5", "sbw_ew_addon:phased_array_module*1-2@6", "sbw_ew_addon:fiber_optic_cable*8-24@9", "sbw_ew_addon:drone_net@6", "sbw_ew_addon:drone_interceptor@5", "sbw_ew_addon:electromagnetic_gun@4", "superbwarfare:monitor@8", "superbwarfare:drone@8", "superbwarfare:charging_station@3", "superbwarfare:thermal_imaging_goggles@4", "electrodynamics:battery*1-2@8", "electrodynamics:nightvisiongoggles@4", "electrodynamics:circuitbasic*1-3@6", "blackchannel:burner_phone@8", "blackchannel:field_laptop@7", "blackchannel:battery_cell*1-3@8", "blackchannel:uplink_rack@4", "blackchannel:sigint_dish@4", "blackchannel:signal_jammer@5", "blackchannel:faraday_anchor@5", "blackchannel:trace_logger@6", "blackchannel:ids_module@6", "blackchannel:emp_hardening@6", "blackchannel:deep_vpn@3", "blackchannel:satellite_firmware@2", "ballistix:radargun@4", "ballistix:proximitydetector@3"]
+	towerTechnologyLootBalanced = ["sbw_ew_addon:radio*1-2@12", "sbw_ew_addon:portable_jammer@8", "sbw_ew_addon:direction_finder@8", "sbw_ew_addon:jammer@5", "sbw_ew_addon:phased_array_module*1-2@6", "sbw_ew_addon:fiber_optic_cable*8-24@9", "sbw_ew_addon:drone_net@6", "sbw_ew_addon:drone_interceptor@5", "superbwarfare:charging_station@3", "electrodynamics:battery*1-2@8", "electrodynamics:circuitbasic*1-3@6", "blackchannel:burner_phone@8", "blackchannel:battery_cell*1-3@8", "blackchannel:uplink_rack@4", "blackchannel:sigint_dish@4", "blackchannel:signal_jammer@5", "blackchannel:faraday_anchor@5", "blackchannel:trace_logger@6", "blackchannel:ids_module@6", "blackchannel:emp_hardening@6", "ballistix:radargun@4", "ballistix:proximitydetector@3"]
 	#Вышка работает как аплинк и тарелка: в этом радиусе от своей вышки связь есть.
 	#Range: 16 ~ 512
 	towerLinkRadius = 96
@@ -300,7 +302,7 @@
 	#Range: 0 ~ 100
 	towerCryptoPerMin = 2
 	#Range: 2 ~ 120
-	towerHackSeconds = 20
+	towerHackSeconds = 12
 	#Range: 10 ~ 3600
 	towerDisableSeconds = 300
 	#Range: 0.0 ~ 20.0
@@ -320,12 +322,59 @@
 	#События вечера: раз в eventIntervalMinutes канал объявляет ЭМИ-шторм, тишину, аукцион или сводку. false — не проводить.
 	eventsEnabled = true
 	#Range: 1 ~ 180
-	eventFirstMinute = 15
+	eventFirstMinute = 6
 	#Range: 5 ~ 180
 	eventIntervalMinutes = 12
 	#Аукцион: раз в катку на рынок выставляется лот, который никто не видит до покупки. Торгуются вслепую.
 	auctionEnabled = true
-	#Узел: терминал в центре карты включается за nodeMinutesBeforeEnd минут до конца финала и даёт очки за удержание. 0 — не включать.
+	#Только ранее начатые матчи. Узел: терминал в центре карты включается за nodeMinutesBeforeEnd минут до конца финала и даёт очки за удержание. 0 — не включать.
 	#Range: 0 ~ 60
 	nodeMinutesBeforeEnd = 10
 
+
+[lootBalance]
+	version = 1
+	# Процент на весь объект. Боезапас в штуках на выпавшее оружие.
+	warehouseGunChance = 15
+	powerRareChance = 15
+	towerRareChance = 30
+	airdropGunChance = 60
+	warehouseAmmoMin = 6
+	warehouseAmmoMax = 10
+	airdropAmmoMin = 16
+	airdropAmmoMax = 32
+	warehouseGuns = ["tacz:modern_kinetic_gun{GunId=tacz:glock_17}@1", "tacz:modern_kinetic_gun{GunId=tacz:m1911}@1"]
+	advancedEquipment = ["superbwarfare:drone@5", "superbwarfare:thermal_imaging_goggles@4", "electrodynamics:nightvisiongoggles@5", "blackchannel:deep_vpn@4", "blackchannel:satellite_firmware@2", "blackchannel:field_laptop@6", "sbw_ew_addon:electromagnetic_gun@3"]
+	airdropGuns = ["tacz:modern_kinetic_gun{GunId=tacz:ak47}@8", "tacz:modern_kinetic_gun{GunId=tacz:m4a1}@8", "tacz:modern_kinetic_gun{GunId=tacz:scar_l}@7", "tacz:modern_kinetic_gun{GunId=tacz:hk416d}@7", "tacz:modern_kinetic_gun{GunId=tacz:hk_mp5a5}@9", "tacz:modern_kinetic_gun{GunId=tacz:m870}@7"]
+
+[shop]
+	# Цена указана за всю покупку.
+	cellPrice = 6
+	cellCount = 1
+	simPrice = 8
+	simCount = 1
+	exploitPrice = 12
+	exploitCount = 1
+	contractPrice = 16
+	contractCount = 1
+	vpnPrice = 28
+	vpnCount = 1
+	idsPrice = 24
+	idsCount = 1
+	hardenPrice = 22
+	hardenCount = 1
+	decoyPrice = 12
+	decoyCount = 1
+	faradayPrice = 26
+	faradayCount = 1
+	jammerPrice = 30
+	jammerCount = 1
+	satPrice = 36
+	satCount = 1
+	zeroPrice = 42
+	zeroCount = 1
+	deepPrice = 48
+	deepCount = 1
+
+[tempo]
+	version = 2
